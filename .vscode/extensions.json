@@ -1,0 +1,13 @@
+{
+    "recommendations": [
+        "ms-python.python",
+        "ms-python.debugpy",
+        "ms-python.vscode-pylance",
+        "charliermarsh.ruff",
+        "ms-vscode.swift",
+        "ms-vscode.makefile-tools",
+        "GitLab.gitlab-workflow",
+        "GitHub.copilot",
+        "ms-vscode.remote-ssh"
+    ]
+}

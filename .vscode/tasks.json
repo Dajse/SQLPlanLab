@@ -1,0 +1,95 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Build SQLPlanLab (Debug)",
+            "type": "shell",
+            "command": "xcodebuild",
+            "args": [
+                "-scheme",
+                "CloudSqlOps",                "-configuration",
+                "Debug",
+                "build"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "problemMatcher": ["$xcode"],
+            "presentation": {
+                "reveal": "always",
+                "panel": "new"
+            }
+        },
+        {
+            "label": "Build SQLPlanLab (Release)",
+            "type": "shell",
+            "command": "xcodebuild",
+            "args": [
+                "-scheme",
+                "CloudSqlOps",                "-configuration",
+                "Release",
+                "build"
+            ],
+            "problemMatcher": ["$xcode"],
+            "presentation": {
+                "reveal": "always",
+                "panel": "new"
+            }
+        },
+        {
+            "label": "Clean Build Folder",
+            "type": "shell",
+            "command": "xcodebuild",
+            "args": [
+                "clean"
+            ],
+            "presentation": {
+                "reveal": "always",
+                "panel": "new"
+            }
+        },
+        {
+            "label": "Test Python Modules",
+            "type": "shell",
+            "command": "source venv/bin/activate && python -m pytest python/ -v",
+            "args": [],
+            "group": {
+                "kind": "test",
+                "isDefault": true
+            },
+            "presentation": {
+                "reveal": "always",
+                "panel": "new"
+            }
+        },
+        {
+            "label": "Run Python Main",
+            "type": "shell",
+            "command": "source venv/bin/activate && python python/main.py",
+            "args": ["test_connection", "localhost"],
+            "presentation": {
+                "reveal": "always",
+                "panel": "new"
+            }
+        },
+        {
+            "label": "Format Python Code",
+            "type": "shell",
+            "command": "source venv/bin/activate && black python/",
+            "presentation": {
+                "reveal": "always",
+                "panel": "new"
+            }
+        },
+        {
+            "label": "Install pyodbc (con ODBC Driver)",
+            "type": "shell",
+            "command": "source venv/bin/activate && pip install pyodbc",
+            "presentation": {
+                "reveal": "always",
+                "panel": "new"
+            }
+        }
+    ]
+}

@@ -1,0 +1,26 @@
+# Entorno virtual (recreable con ./setup.sh)
+venv/
+.venv/
+
+# Bytecode Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Capturas y datos locales pesados
+captures/
+*.cloudsql
+
+# Configuración local con servidores reales (no se versiona).
+# El repo solo lleva la plantilla: config/config.sh.example
+config/config.sh
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Cachés de herramientas
+.pytest_cache/
+.mypy_cache/
+*.egg-info/

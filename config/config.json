@@ -1,0 +1,115 @@
+{
+  "version": "1.0",
+  "settings": {
+    "security": {
+      "require_prod_confirmation": true,
+      "show_preview": true,
+      "audit_logging": true,
+      "timeout": 30,
+      "row_limit": 10000,
+      "enable_keyboard_shortcuts": true
+    },
+    "performance": {
+      "enable_cache": true,
+      "cache_ttl": 300,
+      "connection_pool_size": 5,
+      "lazy_load_metadata": true
+    },
+    "ui": {
+      "theme": "auto",
+      "show_query_history": true,
+      "enable_syntax_highlighting": true,
+      "column_width": 80
+    }
+  },
+  "projects": [
+    {
+      "name": "Production Systems",
+      "description": "Servidores de Producción",
+      "created": "2025-01-10T00:00:00Z",
+      "favorite": true,
+      "servers": [
+        {
+          "id": "prod-sql-01",
+          "name": "SQL-PROD-01",
+          "environment": "Prod",
+          "host": "sql-prod-01.database.windows.net",
+          "databases": ["MasterDB", "AnalyticsDB", "ReportingDB"],
+          "requiresConfirmation": true,
+          "timeout": 30,
+          "favorite": true,
+          "isConnected": false
+        },
+        {
+          "id": "prod-sql-02",
+          "name": "SQL-PROD-02",
+          "environment": "Prod",
+          "host": "sql-prod-02.database.windows.net",
+          "databases": ["HistoryDB", "AuditDB"],
+          "requiresConfirmation": true,
+          "timeout": 30,
+          "favorite": false,
+          "isConnected": false
+        }
+      ]
+    },
+    {
+      "name": "Development",
+      "description": "Servidores de Desarrollo",
+      "created": "2025-01-10T00:00:00Z",
+      "favorite": false,
+      "servers": [
+        {
+          "id": "dev-sql-01",
+          "name": "SQL-DEV-01",
+          "environment": "Dev",
+          "host": "sql-dev-01.database.windows.net",
+          "databases": ["DevDB", "TestDB"],
+          "requiresConfirmation": false,
+          "timeout": 30,
+          "favorite": true,
+          "isConnected": false
+        }
+      ]
+    },
+    {
+      "name": "Certification",
+      "description": "Servidores de Certificación",
+      "created": "2025-01-10T00:00:00Z",
+      "favorite": false,
+      "servers": [
+        {
+          "id": "cert-sql-01",
+          "name": "SQL-CERT-01",
+          "environment": "Cert",
+          "host": "sql-cert-01.database.windows.net",
+          "databases": ["CertDB"],
+          "requiresConfirmation": true,
+          "timeout": 30,
+          "favorite": false,
+          "isConnected": false
+        }
+      ]
+    }
+  ],
+  "query_templates": [
+    {
+      "name": "Users Analysis",
+      "category": "Analytics",
+      "query": "SELECT COUNT(*) as total_users, MAX(created_date) as last_user FROM users",
+      "description": "Obtiene estadísticas básicas de usuarios"
+    },
+    {
+      "name": "Failed Transactions",
+      "category": "Monitoring",
+      "query": "SELECT * FROM transactions WHERE status = 'FAILED' ORDER BY created_date DESC",
+      "description": "Muestra transacciones fallidas"
+    },
+    {
+      "name": "System Health",
+      "category": "Monitoring",
+      "query": "SELECT @@VERSION as version, GETDATE() as current_time, @@SERVERNAME as server_name",
+      "description": "Información del servidor"
+    }
+  ]
+}

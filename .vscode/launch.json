@@ -1,0 +1,25 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Debug SQLPlanLab",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/Debug/CloudSqlOps.app/Contents/MacOS/CloudSqlOps",
+            "args": [],
+            "cwd": "${workspaceFolder}",
+            "stopOnEntry": false,
+            "console": "integratedTerminal",
+            "preLaunchTask": "Build SQLPlanLab (Debug)"
+        },
+        {
+            "name": "Python Debug",
+            "type": "python",
+            "request": "launch",
+            "program": "${workspaceFolder}/python/main.py",
+            "console": "integratedTerminal",
+            "justMyCode": true,
+            "args": ["validate_query", "SELECT * FROM users"]
+        }
+    ]
+}

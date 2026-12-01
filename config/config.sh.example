@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# =============================================================================
+# SQLPlanLab — Configuración de servidores Azure SQL (PLANTILLA)
+# =============================================================================
+# Cómo usar:
+#   cp config/config.sh.example config/config.sh
+#   # edita config.sh con tus servidores reales (ese archivo NO se sube a git)
+#
+# Formato de SQL_SERVERS:
+#   "ENV|ALIAS|SERVER_FQDN|DATABASE|SUBSCRIPTION_ID|RESOURCE_GROUP"
+#
+#   ENV             : PROD / CERT / DEV
+#   ALIAS           : nombre corto para mostrar en la UI
+#   SERVER_FQDN     : nombre completo del servidor .database.windows.net
+#   DATABASE        : base de datos por defecto para este alias
+#   SUBSCRIPTION_ID : ID de suscripción Azure (informativo)
+#   RESOURCE_GROUP  : resource group (informativo)
+#
+# =============================================================================
+
+SQL_SERVERS=(
+  "DEV|LOCAL-Dev|localhost|master|00000000-0000-0000-0000-000000000000|rg-local-dev"
+  # Ejemplos (descomenta y adapta):
+  # "DEV|Dev-01|mi-dev.database.windows.net|DevDB|00000000-0000-0000-0000-000000000000|rg-dev"
+  # "CERT|Cert-01|mi-cert.database.windows.net|CertDB|00000000-0000-0000-0000-000000000000|rg-cert"
+  # "PROD|Prod-01|mi-prod.database.windows.net|ProdDB|00000000-0000-0000-0000-000000000000|rg-prod"
+)
+
+# ── Servidor y BD por defecto al iniciar ──────────────────────────────────────
+DEFAULT_SERVER_ALIAS="LOCAL-Dev"
+DEFAULT_DATABASE="master"
+
+# ── Carpetas ──────────────────────────────────────────────────────────────────
+QUERYS_DIR="Querys"
+RESULTS_DIR="Results"
+TMP_DIR="tmp/CloudSqlOps"
+
+# ── Historial ─────────────────────────────────────────────────────────────────
+MAX_HISTORY=50
