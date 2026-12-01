@@ -1895,6 +1895,24 @@ class CloudSqlOpsApp(QMainWindow):
         self.history_panel.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         history_layout = QVBoxLayout(self.history_panel)
         history_layout.setContentsMargins(5, 5, 5, 5)
+        stages_heading = QHBoxLayout()
+        stages_heading.addWidget(QLabel("ETAPAS"))
+        self.stages_total = QLabel("Sin ejecución.")
+        self.stages_total.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        stages_heading.addWidget(self.stages_total, 1)
+        history_layout.addLayout(stages_heading)
+        self.stages_row = QHBoxLayout()
+        self.stages_row.setContentsMargins(0, 0, 0, 0)
+        self.stages_row.setSpacing(0)
+        self.stage_chips = []
+        for definition in self.STAGE_DEFS:
+            chip = QLabel()
+            chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            chip.setWordWrap(True)
+            chip.setMinimumWidth(40)
+            self.stages_row.addWidget(chip, 1)
+            self.stage_chips.append(chip)
+        history_layout.addLayout(self.stages_row)
         messages_heading = QHBoxLayout()
         messages_heading.addWidget(QLabel("MENSAJES SISTEMA"))
         clear_messages_btn = QPushButton("Limpiar")
@@ -1905,23 +1923,6 @@ class CloudSqlOpsApp(QMainWindow):
         self.app_messages_list = QListWidget()
         self.app_messages_list.setToolTip("Mensajes del sistema en orden de aparición")
         history_layout.addWidget(self.app_messages_list, 1)
-        stages_heading = QHBoxLayout()
-        stages_heading.addWidget(QLabel("ETAPAS"))
-        self.stages_total = QLabel("Sin ejecución.")
-        self.stages_total.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
-        stages_heading.addWidget(self.stages_total, 1)
-        history_layout.addLayout(stages_heading)
-        self.stages_row = QHBoxLayout()
-        self.stages_row.setContentsMargins(0, 0, 0, 0)
-        self.stage_chips = []
-        for definition in self.STAGE_DEFS:
-            chip = QLabel()
-            chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            chip.setWordWrap(True)
-            chip.setMinimumWidth(60)
-            self.stages_row.addWidget(chip, 1)
-            self.stage_chips.append(chip)
-        history_layout.addLayout(self.stages_row)
         history_layout.addWidget(QLabel("EJECUCIONES"))
         self.history_source = QLabel("Sin archivo SQL (sesion libre)")
         self.history_source.setWordWrap(True)
@@ -3777,30 +3778,40 @@ class CloudSqlOpsApp(QMainWindow):
         now = time.monotonic()
         symbols = {"idle": "○", "active": "●", "done": "✔",
                    "failed": "✖", "warn": "⚠"}
+        last = len(self.STAGE_DEFS) - 1
         for index, definition in enumerate(self.STAGE_DEFS):
             status = self._stage_status[index]
             elapsed = self.format_duration(self._stage_elapsed(index, now))
             text = f"{symbols[status]} {definition['label']}\n{elapsed}"
             self.stage_chips[index].setText(text)
+            if index == 0:
+                corners = ("border-top-left-radius: 4px; border-bottom-left-radius: 4px; "
+                           "border-top-right-radius: 0px; border-bottom-right-radius: 0px;")
+            elif index == last:
+                corners = ("border-top-right-radius: 4px; border-bottom-right-radius: 4px; "
+                           "border-top-left-radius: 0px; border-bottom-left-radius: 0px;")
+            else:
+                corners = "border-radius: 0px;"
+            base = "font-size: 10px; padding: 2px; " + corners
             if status == "active":
                 color = definition["color"]
                 style = (f"QLabel {{ border: 2px solid {color}; color: {color}; "
-                         f"background: #ffffff; border-radius: 4px; padding: 4px; "
+                         f"background: #ffffff; {base}"
                          f"font-weight: bold; }}")
             elif status == "done":
                 style = ("QLabel { border: 1px solid #2e7d32; color: #1b5e20; "
-                         "background: #e8f5e9; border-radius: 4px; padding: 4px; }")
+                         f"background: #e8f5e9; {base}" + "}")
             elif status == "failed":
                 style = ("QLabel { border: 2px solid #c62828; color: #ffffff; "
-                         "background: #c62828; border-radius: 4px; padding: 4px; "
-                         "font-weight: bold; }")
+                         f"background: #c62828; {base}"
+                         f"font-weight: bold; }}")
             elif status == "warn":
                 style = ("QLabel { border: 2px solid #f9a825; color: #7a5c00; "
-                         "background: #fff8e1; border-radius: 4px; padding: 4px; "
-                         "font-weight: bold; }")
+                         f"background: #fff8e1; {base}"
+                         f"font-weight: bold; }}")
             else:
                 style = ("QLabel { border: 1px solid #9e9e9e; color: #9e9e9e; "
-                         "background: transparent; border-radius: 4px; padding: 4px; }")
+                         f"background: transparent; {base}" + "}")
             self.stage_chips[index].setStyleSheet(style)
         if self._stage_outcome is not None:
             total = self.format_duration(

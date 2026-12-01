@@ -9,11 +9,11 @@ entre nosotros. Nombres de código entre comillas simples.
 ===================== SQLPlanLab =====================
 [S0] Pestañas: [Query Editor] [Audit Log] [Settings]
 +----------+---------------+-------------------+------------+
-| S1       | S2            | S3 Barra editor   | S9         |
-| PROYEC-  | BASE DE       | S4 Buscar (oculto)| EJECUCIONES|
-| TOS      | DATOS         | S5 Panel ejecución| [»]        |
-| filtro,  | botón +       +-------------------+ mensajes + |
-| ⤢ ⤡ ⇔,  | etiqueta      | S6 Barra result.  | historial  |
+| S1       | S2            | S3 Barra editor   | S9 ETAPAS  |
+| PROYEC-  | BASE DE       | S4 Buscar (oculto)| mensajes + |
+| TOS      | DATOS         | S5 Panel ejecución| historial  |
+| filtro,  | botón +       +-------------------+ EJECUCIONES|
+| ⤢ ⤡ ⇔,  | etiqueta      | S6 Barra result.  | [»]        |
 | árbol,   | conexión,     | S7 Zona result.   |            |
 | +Carpeta | filtro,       | S8 Aviso          |            |
 | +Archivo | orden/grupo,  |                   |            |
@@ -107,17 +107,18 @@ y lo carga en `S5`; si ya no existe muestra el error en el Log).
 (vista previa, páginas de disco, totales, duración `hh:mm:ss.mmm`).
 Texto seleccionable.
 
-## S9 — Panel EJECUCIONES / ETAPAS / MENSAJES SISTEMA
+## S9 — Panel ETAPAS / MENSAJES SISTEMA / EJECUCIONES
 
+- `ETAPAS` + total (arriba del todo): barra de 4 fichas pegadas
+  (`Conectar`, `Ejecutar`, `Respuesta`, `Presentar`), letra pequeña,
+  cada una con su color y cronómetro. La ficha activa se enciende;
+  al terminar todo queda en verde con su duración, en ámbar si fue
+  parcial (`⚠ Parcial`) y en rojo la etapa donde falló (`❌ Error`,
+  `⏱ Timeout`, `⛔ Cancelada`). El total muestra `En curso…` o el
+  estado final con su tiempo. Se reinicia con cada ejecución y con
+  `Limpiar`; nunca queda colgada.
 - `MENSAJES SISTEMA` + `Limpiar`: lista de mensajes en orden de
   aparición (`app_messages_list`).
-- `ETAPAS` + total: barra de 4 fichas (`Conectar`, `Ejecutar`,
-  `Respuesta`, `Presentar`), cada una con su color y cronómetro.
-  La ficha activa se enciende; al terminar todo queda en verde con
-  su duración, en ámbar si fue parcial (`⚠ Parcial`) y en rojo la
-  etapa donde falló (`❌ Error`, `⏱ Timeout`, `⛔ Cancelada`).
-  El total muestra `En curso…` o el estado final con su tiempo.
-  Se reinicia con cada ejecución y con `Limpiar`; nunca queda colgada.
 - `EJECUCIONES` (sin botón: ocultar se hace con `»`, con
   `Mostrar ejecuciones` del menú `Más` o con el cronómetro de `S3`):
   archivo SQL actual (`history_source`), lista de capturas

@@ -78,6 +78,27 @@ class StageBarTests(unittest.TestCase):
         self.assertTrue(self.window.history_toggle.isCheckable())
         self.assertTrue(self.window.history_toggle.isChecked())
 
+    def test_stages_section_sits_above_system_messages(self):
+        layout = self.window.history_panel.layout()
+        order = []
+
+        def collect(item):
+            widget = item.widget()
+            if isinstance(widget, app_module.QLabel):
+                if widget.text() in ("ETAPAS", "MENSAJES SISTEMA", "EJECUCIONES"):
+                    order.append(widget.text())
+            nested = item.layout()
+            if nested is not None:
+                for row in range(nested.count()):
+                    collect(nested.itemAt(row))
+
+        for row in range(layout.count()):
+            collect(layout.itemAt(row))
+        self.assertLess(order.index("ETAPAS"), order.index("MENSAJES SISTEMA"))
+        self.assertLess(order.index("MENSAJES SISTEMA"), order.index("EJECUCIONES"))
+        self.assertEqual(self.window.stages_row.spacing(), 0)
+        self.assertIn("font-size: 10px", self.window.stage_chips[0].styleSheet())
+
     def test_stages_start_idle(self):
         labels = [chip.text().splitlines()[0] for chip in self.window.stage_chips]
         self.assertEqual(len(self.window.stage_chips), 4)
