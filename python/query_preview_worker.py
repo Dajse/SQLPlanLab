@@ -1,6 +1,7 @@
 """Isolated SQL execution for the desktop preview; stdout is a bounded JSON reply."""
 import contextlib
 import json
+import logging
 import os
 import re
 import resource
@@ -345,7 +346,23 @@ def execute_preview(request: dict, on_progress=None) -> dict:
                                        request.get("preview_rows", 1000), on_progress)
 
 
+def clean_worker_stderr(text):
+    """Ruido fuera, señal dentro: quita logs Azure y deja el error real."""
+    lines = []
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if re.match(r"^(INFO|DEBUG|WARNING)\s*:", stripped):
+            continue
+        lines.append(stripped)
+    cleaned = "\n".join(lines[-8:])
+    return cleaned if cleaned else "El worker fallo sin detalle en stderr."
+
+
 def main() -> int:
+    # Los logs INFO de Azure SDK salen por stderr y contaminaban los errores.
+    logging.getLogger("azure").setLevel(logging.WARNING)
     try:
         request = json.load(sys.stdin)
         percent = request.get("ram_percent", 0)

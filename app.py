@@ -51,6 +51,7 @@ try:
     from python.result_preview import MAX_OUTPUT_BYTES
     from python.database_metadata import CATEGORIES
     from python.query_count import suggest_count_query, validate_count_query, select_statement
+    from python.query_preview_worker import clean_worker_stderr
     from python.query_settings import DEFAULTS as QUERY_DEFAULTS, validate_settings
     from python.sql_editor import SqlEditor, MAX_FORMAT_CHARS
     from python.capture_history import register_capture, update_capture
@@ -800,38 +801,110 @@ class DatabaseTreeWidget(QTreeWidget):
         self.generation = 0
         self.timeout = QTimer(self)
         self.timeout.setSingleShot(True)
-        self.timeout.timeout.connect(self.cancel_loading)
+        self.timeout.timeout.connect(self._on_metadata_timeout)
+        self.group_mode = "type"
+        self.sort_order = "name"
+        self.name_filter = ""
+        self._meta_cache = {}
+        self._timed_out = False
         self.itemExpanded.connect(self.load_expanded_item)
         self.itemDoubleClicked.connect(self.load_more)
 
     loadingChanged = pyqtSignal(bool)
     message = pyqtSignal(str)
     
+    def set_filter(self, text):
+        """Filtrar por nombre sobre la caché local (sin ir al servidor)."""
+        self.name_filter = (text or "").strip()
+        self._render_visible()
+
+    def set_order(self, order):
+        """Orden del servidor: name (A-Z) o schema (esquema, nombre)."""
+        if order in ("name", "schema") and order != self.sort_order:
+            self.sort_order = order
+            self._reload_objects()
+
+    def set_group(self, mode):
+        """Agrupación raíz: type (Tablas/...) o schema (Esquemas/...)."""
+        if mode in ("type", "schema") and mode != self.group_mode:
+            self.group_mode = mode
+            self._reload_objects()
+
+    def _base_request(self):
+        return {"order": self.sort_order}
+
     def load_database_objects(self, connection_info):
         """Cargar objetos de la BD"""
         self.current_connection = connection_info
+        self._reload_objects()
+
+    def _reload_objects(self):
+        """Reconstruir raíces con filtro/orden/agrupación vigentes."""
+        if not self.current_connection:
+            return
         self.generation += 1
         self.pending.clear()
         self.cancel_loading()
         self.clear()
         self.node_count = 0
-        for category, (label, _) in CATEGORIES.items():
-            item = QTreeWidgetItem([label])
-            item.setData(0, Qt.ItemDataRole.UserRole, {"category": category, "after": 0})
-            item.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
-            self.addTopLevelItem(item)
+        self._meta_cache = {}
+        self._timed_out = False
+        if self.group_mode == "schema":
+            root = QTreeWidgetItem(["Esquemas"])
+            root.setData(0, Qt.ItemDataRole.UserRole,
+                         dict(self._base_request(), category="schemas", after=[""]))
+            root.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
+            self.addTopLevelItem(root)
+            root.setExpanded(True)
+        else:
+            for category, (label, _) in CATEGORIES.items():
+                item = QTreeWidgetItem([label])
+                item.setData(0, Qt.ItemDataRole.UserRole,
+                             dict(self._base_request(), category=category, after=["", "", 0]))
+                item.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
+                self.addTopLevelItem(item)
 
     def load_expanded_item(self, item):
         request = item.data(0, Qt.ItemDataRole.UserRole)
         if request and not item.data(0, Qt.ItemDataRole.UserRole + 1):
-            self.request_page(item, request)
+            if request.get("category") == "schema_types":
+                self._insert_type_children(item, request.get("schema", ""), request)
+                item.setData(0, Qt.ItemDataRole.UserRole + 1, True)
+            else:
+                self.request_page(item, request)
+
+    def _insert_type_children(self, parent, schema, base_request):
+        """Tipos de objeto dentro de un esquema (local, sin servidor)."""
+        for category, (label, _) in CATEGORIES.items():
+            child = QTreeWidgetItem([label])
+            child.setData(0, Qt.ItemDataRole.UserRole,
+                          {"category": category, "schema": schema,
+                           "after": ["", "", 0],
+                           "order": base_request.get("order", "name")})
+            child.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
+            parent.addChild(child)
 
     def load_more(self, item, column):
         request = item.data(0, Qt.ItemDataRole.UserRole)
-        if request and request.get("more"):
+        if request and (request.get("more") or request.get("retry")):
             parent = item.parent()
             parent.takeChild(parent.indexOfChild(item))
             self.request_page(parent, request)
+
+    def _cache_key(self, request):
+        return (request.get("category"), request.get("schema"),
+                request.get("order", "name"), request.get("object_id"))
+
+    def _initial_after(self, category):
+        if category == "columns":
+            return 0
+        if category == "schemas":
+            return [""]
+        return ["", "", 0]
+
+    def _is_fresh_request(self, request):
+        return not request.get("more") and request.get("after") == self._initial_after(
+            request.get("category"))
 
     def request_page(self, item, request):
         if self.node_count >= 5000:
@@ -840,7 +913,146 @@ class DatabaseTreeWidget(QTreeWidget):
         if any(target is item for target, _, _ in self.pending):
             return
         item.setData(0, Qt.ItemDataRole.UserRole + 1, True)
+        self._timed_out = False
+        if self._is_fresh_request(request):
+            entry = self._meta_cache.get(self._cache_key(request))
+            if entry and entry["complete"]:
+                self._render_children(item, request)
+                return
         self.pending.append((item, request, self.generation))
+        placeholder = QTreeWidgetItem(["⏳ Cargando..."])
+        placeholder.setDisabled(True)
+        item.addChild(placeholder)
+        self.start_next_page()
+
+    def _on_metadata_timeout(self):
+        self._timed_out = True
+        self.cancel_loading()
+
+    def _remember_page(self, request, result):
+        """Guardar página en caché local (tope de 5.000 nodos)."""
+        entry = self._meta_cache.setdefault(
+            self._cache_key(request), {"items": [], "complete": False})
+        room = 5000 - self.node_count
+        fresh = [list(row) for row in result["items"][:max(room, 0)]]
+        entry["items"].extend(fresh)
+        self.node_count += len(fresh)
+        entry["complete"] = not result["has_more"]
+        if len(fresh) < len(result["items"]):
+            entry["complete"] = True
+            self.message.emit("Arbol limitado a 5.000 nodos; quedan objetos sin cargar.")
+        return entry
+
+    def _matches_filter(self, text):
+        needle = self.name_filter.casefold()
+        return not needle or needle in (text or "").casefold()
+
+    def _row_text(self, request, row):
+        if request["category"] == "columns":
+            _, name, sql_type, length, nullable = row
+            return f"{name} ({sql_type}, longitud {length}, {'NULL' if nullable else 'NOT NULL'})"
+        if request["category"] == "schemas":
+            return row[1]
+        _, schema, name, _object_type = row
+        return f"{schema}.{name}"
+
+    def _build_child(self, parent, request, row):
+        category = request["category"]
+        if category == "columns":
+            child = QTreeWidgetItem([self._row_text(request, row)])
+        elif category == "schemas":
+            _, name = row
+            child = QTreeWidgetItem([name])
+            child.setData(0, Qt.ItemDataRole.UserRole,
+                          {"category": "schema_types", "schema": name,
+                           "order": request.get("order", "name")})
+            child.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
+        else:
+            object_id, _schema, _name, _object_type = row
+            child = QTreeWidgetItem([self._row_text(request, row)])
+            child.setData(0, Qt.ItemDataRole.UserRole,
+                          {"category": "columns", "object_id": object_id, "after": 0})
+            child.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
+        parent.addChild(child)
+        return child
+
+    def _render_children(self, parent, request, error=None):
+        """Dibujar hijos desde la caché aplicando el filtro local."""
+        while parent.childCount():
+            parent.takeChild(0)
+        if error is not None:
+            retry = QTreeWidgetItem(["❌ Reintentar carga... (doble clic)"])
+            retry.setData(0, Qt.ItemDataRole.UserRole, dict(request, retry=True))
+            parent.addChild(retry)
+            return
+        entry = self._meta_cache.get(self._cache_key(request))
+        items = entry["items"] if entry else []
+        shown = 0
+        for row in items:
+            if not self._matches_filter(self._row_text(request, row)):
+                continue
+            self._build_child(parent, request, row)
+            shown += 1
+        if entry and not entry["complete"]:
+            more = QTreeWidgetItem(["Cargar mas... (doble clic)"])
+            more.setData(0, Qt.ItemDataRole.UserRole,
+                         dict(request, after=self._last_after(request), more=True))
+            parent.addChild(more)
+        elif shown == 0:
+            if self.name_filter and entry and entry["items"]:
+                parent.addChild(QTreeWidgetItem(
+                    [f"Sin coincidencias para '{self.name_filter}' en lo cargado"]))
+            elif not (entry and entry["items"]):
+                parent.addChild(QTreeWidgetItem(["Sin objetos visibles"]))
+
+    def _last_after(self, request):
+        entry = self._meta_cache.get(self._cache_key(request))
+        if not entry or not entry["items"]:
+            return request.get("after")
+        category = request.get("category")
+        row = entry["items"][-1]
+        if category == "columns":
+            return row[0]
+        if category == "schemas":
+            return [row[1]]
+        return [row[2], row[1], row[0]]
+
+    def _render_visible(self):
+        """Reaplicar el filtro local a todo lo ya cargado (sin servidor)."""
+        def walk(item):
+            request = item.data(0, Qt.ItemDataRole.UserRole)
+            if isinstance(request, dict) and request.get("category") not in (
+                    None, "schema_types") and not request.get("more") and not request.get("retry"):
+                if item.childCount() or item.isExpanded():
+                    self._render_children(item, request)
+            for row in range(item.childCount()):
+                walk(item.child(row))
+        for index in range(self.topLevelItemCount()):
+            walk(self.topLevelItem(index))
+
+    def _finish_page(self, item, request, generation, output, errors, failure, code):
+        """Resolver una página del worker: caché + render o reintento visible."""
+        timed_out, self._timed_out = self._timed_out, False
+        self.timeout.stop()
+        self.process = None
+        if generation == self.generation:
+            try:
+                if failure:
+                    raise ValueError(failure[0])
+                if code != 0:
+                    if timed_out:
+                        raise ValueError("La carga superó 30 s; filtra por nombre o reintenta.")
+                    raise ValueError(clean_worker_stderr(
+                        errors.decode("utf-8", errors="replace")))
+                result = json.loads(bytes(output))
+                if "error" in result:
+                    raise ValueError(result["error"])
+                self._remember_page(request, result)
+                self._render_children(item, request)
+            except (ValueError, KeyError, TypeError) as error:
+                self._render_children(item, request, error=str(error))
+                self.message.emit(f"Error cargando objetos: {error}")
+        self.loadingChanged.emit(False)
         self.start_next_page()
 
     def start_next_page(self):
@@ -871,31 +1083,11 @@ class DatabaseTreeWidget(QTreeWidget):
             del errors[:-4096]
 
         def finished(code, exit_status):
-            self.timeout.stop()
             read_output()
             read_errors()
-            self.process = None
             process.deleteLater()
-            if generation == self.generation:
-                try:
-                    if failure or code != 0 or exit_status != QProcess.ExitStatus.NormalExit:
-                        raise ValueError(failure[0] if failure else
-                                         errors.decode("utf-8", errors="replace") or
-                                         "Carga interrumpida o timeout de metadata.")
-                    result = json.loads(output)
-                    if "error" in result:
-                        raise ValueError(result["error"])
-                    self.append_page(item, request, result)
-                except (ValueError, KeyError, TypeError) as error:
-                    if request.get("more"):
-                        retry = QTreeWidgetItem(["Reintentar carga... (doble clic)"])
-                        retry.setData(0, Qt.ItemDataRole.UserRole, request)
-                        item.addChild(retry)
-                    else:
-                        item.setData(0, Qt.ItemDataRole.UserRole + 1, False)
-                    self.message.emit(f"Error cargando objetos: {error}")
-            self.loadingChanged.emit(False)
-            self.start_next_page()
+            self._finish_page(item, request, generation, bytes(output),
+                              bytes(errors), failure, code)
 
         process.setProgram(sys.executable)
         process.setArguments([os.path.join(os.path.dirname(__file__), "python",
@@ -911,30 +1103,9 @@ class DatabaseTreeWidget(QTreeWidget):
         process.start()
 
     def append_page(self, parent, request, result):
-        for row in result["items"]:
-            if self.node_count >= 5000:
-                self.message.emit("Arbol limitado a 5.000 nodos; quedan objetos sin cargar.")
-                break
-            if request["category"] == "columns":
-                _, name, sql_type, length, nullable = row
-                text = f"{name} ({sql_type}, longitud {length}, {'NULL' if nullable else 'NOT NULL'})"
-            else:
-                object_id, schema, name, object_type = row
-                text = f"{schema}.{name}"
-            child = QTreeWidgetItem([text])
-            parent.addChild(child)
-            self.node_count += 1
-            if request["category"] != "columns":
-                child.setData(0, Qt.ItemDataRole.UserRole,
-                              {"category": "columns", "object_id": object_id, "after": 0})
-                child.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
-        if result["has_more"] and self.node_count < 5000:
-            more = QTreeWidgetItem(["Cargar mas... (doble clic)"])
-            more.setData(0, Qt.ItemDataRole.UserRole,
-                         dict(request, after=result["after"], more=True))
-            parent.addChild(more)
-        elif parent.childCount() == 0:
-            parent.addChild(QTreeWidgetItem(["Sin objetos visibles"]))
+        """Compat: guardar página en caché y dibujar desde ella."""
+        self._remember_page(request, result)
+        self._render_children(parent, request)
 
     def cancel_loading(self):
         self.pending.clear()
@@ -1291,8 +1462,31 @@ class CloudSqlOpsApp(QMainWindow):
         
         # Database tree
         middle_layout.addWidget(QLabel("📊 BASE DE DATOS"))
+        self.db_filter_input = QLineEdit()
+        self.db_filter_input.setPlaceholderText("🔍 Filtrar lo ya cargado...")
+        self.db_filter_input.setClearButtonEnabled(True)
+        self.db_filter_input.setToolTip("Filtra por nombre sobre la caché local (no consulta al servidor)")
+        middle_layout.addWidget(self.db_filter_input)
+        db_options_row = QHBoxLayout()
+        db_options_row.setContentsMargins(0, 0, 0, 0)
+        self.db_sort_combo = QComboBox()
+        self.db_sort_combo.addItem("Nombre A-Z", "name")
+        self.db_sort_combo.addItem("Esquema · nombre", "schema")
+        self.db_sort_combo.setToolTip("Orden de los objetos")
+        db_options_row.addWidget(self.db_sort_combo)
+        self.db_group_combo = QComboBox()
+        self.db_group_combo.addItem("Por tipo", "type")
+        self.db_group_combo.addItem("Por esquema", "schema")
+        self.db_group_combo.setToolTip("Agrupación raíz del árbol")
+        db_options_row.addWidget(self.db_group_combo)
+        middle_layout.addLayout(db_options_row)
         self.database_tree = DatabaseTreeWidget()
         middle_layout.addWidget(self.database_tree)
+        self.db_filter_input.textChanged.connect(self.database_tree.set_filter)
+        self.db_sort_combo.currentIndexChanged.connect(
+            lambda: self.database_tree.set_order(self.db_sort_combo.currentData()))
+        self.db_group_combo.currentIndexChanged.connect(
+            lambda: self.database_tree.set_group(self.db_group_combo.currentData()))
         
         # ===== RIGHT PANEL: QUERY EDITOR & RESULTS =====
         right_panel = QWidget()

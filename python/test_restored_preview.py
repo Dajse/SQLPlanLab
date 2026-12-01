@@ -147,12 +147,13 @@ class MetadataTests(unittest.TestCase):
     def test_metadata_is_paged_and_parameterized(self):
         cursor = MagicMock()
         cursor.fetchmany.return_value = [(i, "dbo", f"table{i}", "U") for i in range(1, 202)]
-        result = fetch_metadata(cursor, {"category": "tables", "after": 25})
+        result = fetch_metadata(cursor, {"category": "tables", "after": ["", "", 0]})
         self.assertEqual(len(result["items"]), PAGE_SIZE)
         self.assertTrue(result["has_more"])
-        self.assertEqual(result["after"], 200)
+        self.assertEqual(result["after"], ["table200", "dbo", 200])
         cursor.fetchmany.assert_called_once_with(201)
-        self.assertEqual(cursor.execute.call_args.args[1], ("U", 25))
+        self.assertEqual(cursor.execute.call_args.args[1], ("U", "", "", "", "", "", 0))
+        self.assertIn("ORDER BY o.name", cursor.execute.call_args.args[0])
 
     def test_columns_use_object_id_and_page_key(self):
         cursor = MagicMock()
