@@ -219,6 +219,22 @@ class ServerConnectionDialog(QDialog):
         self.database_combo.setStyleSheet("QComboBox { padding: 8px; color: #1565c0; font-weight: bold; }")
         layout.addWidget(self.database_combo)
         
+        # Método de autenticación
+        layout.addWidget(QLabel("🔐 Autenticación:"))
+        self.auth_combo = QComboBox()
+        self.auth_combo.addItem("Azure CLI (az login)", "azure")
+        self.auth_combo.addItem("Usuario y contraseña de SQL Server", "sql")
+        self.auth_combo.currentIndexChanged.connect(self.on_auth_changed)
+        layout.addWidget(self.auth_combo)
+
+        self.sql_user_input = QLineEdit()
+        self.sql_user_input.setPlaceholderText("Usuario SQL (no se guarda en disco)")
+        layout.addWidget(self.sql_user_input)
+        self.sql_password_input = QLineEdit()
+        self.sql_password_input.setPlaceholderText("Contraseña (solo memoria, se borra al desconectar)")
+        self.sql_password_input.setEchoMode(QLineEdit.EchoMode.Password)
+        layout.addWidget(self.sql_password_input)
+
         # Auth info
         self.auth_info_label = QLabel("🔓 Usando: az cli (credentials locales)")
         self.auth_info_label.setStyleSheet("QLabel { background: #f3e5f5; color: #4a148c; padding: 8px; border: 1px solid #7b1fa2; border-radius: 4px; font-size: 11px; }")
@@ -251,6 +267,7 @@ class ServerConnectionDialog(QDialog):
     
     def load_defaults(self):
         """Cargar defaults desde config.sh"""
+        self.on_auth_changed()
         default_alias = self.servers_data["default_alias"]
         default_db = self.servers_data["default_database"]
         
@@ -266,6 +283,17 @@ class ServerConnectionDialog(QDialog):
         
         self.on_server_changed()
     
+    def on_auth_changed(self):
+        """Mostrar usuario/contraseña solo para autenticación SQL."""
+        is_sql = self.auth_combo.currentData() == "sql"
+        self.sql_user_input.setVisible(is_sql)
+        self.sql_password_input.setVisible(is_sql)
+        if is_sql:
+            self.auth_info_label.setText("🔓 Usando: usuario y contraseña de SQL Server "
+                                         "(solo memoria, no se guarda)")
+        else:
+            self.auth_info_label.setText("🔓 Usando: az cli (credentials locales)")
+
     def on_server_changed(self):
         """Al cambiar servidor, actualizar bases de datos"""
         alias = self.server_combo.currentText()
@@ -417,6 +445,25 @@ class ServerConnectionDialog(QDialog):
                 # Para LOCAL, no necesita autenticación
                 self.test_status_label.setText("✅ Conexión local exitosa")
                 self.test_status_label.setStyleSheet("QLabel { padding: 8px; color: #2e7d32; font-weight: bold; }")
+            elif self.auth_combo.currentData() == "sql":
+                # Usuario/contraseña de SQL Server: login real sin guardar nada
+                sql_user = self.sql_user_input.text().strip()
+                sql_password = self.sql_password_input.text()
+                if not sql_user or not sql_password:
+                    self.test_status_label.setText("❌ Ingresa usuario y contraseña para probar")
+                    self.test_status_label.setStyleSheet("QLabel { padding: 8px; color: #c62828; font-weight: bold; }")
+                    return
+                try:
+                    from sql_executor import create_sql_auth_connection
+                    probe = create_sql_auth_connection(
+                        server["host"], self.database_combo.currentText() or server["database"],
+                        sql_user, sql_password, login_timeout=10, attempts=1)
+                    probe.close()
+                    self.test_status_label.setText(f"✅ Login SQL exitoso en {server['host']}")
+                    self.test_status_label.setStyleSheet("QLabel { padding: 8px; color: #2e7d32; font-weight: bold; }")
+                except Exception as e:
+                    self.test_status_label.setText(f"❌ Login SQL fallido: {str(e)[:200]}")
+                    self.test_status_label.setStyleSheet("QLabel { padding: 8px; color: #c62828; font-weight: bold; }")
             else:
                 # Para Azure, usar credenciales de az cli
                 import subprocess
@@ -451,7 +498,8 @@ class ServerConnectionDialog(QDialog):
         """Conectar al servidor seleccionado"""
         server_alias = self.server_combo.currentText()
         database = self.database_combo.currentText()
-        
+        auth_method = self.auth_combo.currentData() or "azure"
+
         # Buscar datos completos del servidor
         for s in self.servers_data["servers"]:
             if s["alias"] == server_alias:
@@ -461,8 +509,21 @@ class ServerConnectionDialog(QDialog):
                     "database": database,
                     "env": s["env"],
                     "subscription": s["subscription"],
-                    "resource_group": s["resource_group"]
+                    "resource_group": s["resource_group"],
+                    "auth_method": auth_method,
                 }
+                if auth_method == "sql":
+                    sql_user = self.sql_user_input.text().strip()
+                    sql_password = self.sql_password_input.text()
+                    if not sql_user or not sql_password:
+                        self.test_status_label.setText("❌ Ingresa usuario y contraseña de SQL Server")
+                        self.test_status_label.setStyleSheet("QLabel { padding: 8px; color: #c62828; font-weight: bold; }")
+                        self.result_data = None
+                        return
+                    # La contraseña vive solo en memoria (current_connection)
+                    # y se borra al desconectar; jamás se guarda en disco.
+                    self.result_data["sql_user"] = sql_user
+                    self.result_data["sql_password"] = sql_password
                 break
 
         if self.result_data is None:
@@ -1210,6 +1271,14 @@ class CloudSqlOpsApp(QMainWindow):
         self.protected_warning_button.clicked.connect(self.authorize_protected_script)
         self.protected_warning_action = self.editor_toolbar.addWidget(self.protected_warning_button)
         self.protected_warning_action.setVisible(False)
+        stored_mode = self.config.get("settings.protected_mode", True)
+        self.protected_enabled = stored_mode if isinstance(stored_mode, bool) else True
+        self.protected_toggle = QToolButton()
+        self.protected_toggle.setCheckable(True)
+        self.protected_toggle.setChecked(self.protected_enabled)
+        self.protected_toggle.toggled.connect(self.set_protected_enabled)
+        self._refresh_protected_toggle()
+        self.editor_toolbar.addWidget(self.protected_toggle)
         self.add_toolbar_spacer(self.editor_toolbar)
         self.policy_label = QLabel()
         self.policy_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
@@ -1283,7 +1352,7 @@ class CloudSqlOpsApp(QMainWindow):
         self.query_editor.setStyleSheet("QPlainTextEdit { border: 1px solid #555; background: #1e1e1e; color: #d4d4d4; }")
         self.query_editor.setPlaceholderText("Enter your SQL query here... (Cmd+Enter to execute)")
         self.query_editor.textChanged.connect(self.mark_file_dirty)  # Auto-save trigger
-        self.query_editor.textChanged.connect(lambda: self.protected_warning_action.setVisible(False))
+        self.query_editor.textChanged.connect(self._hide_protected_warning)
         self.query_editor.selectionChanged.connect(self.update_run_scope)
         editor_layout.addWidget(self.query_editor)
         self.editor_find_timer = QTimer(self)
@@ -1694,6 +1763,9 @@ class CloudSqlOpsApp(QMainWindow):
             ("Ambiente", "env"),
             ("Subscription", "subscription"),
             ("Resource group", "resource_group"),
+            ("Autenticación", "auth_method"),
+            ("Usuario SQL", "sql_user"),
+            # Nota: sql_password jamás se incluye (solo memoria, no se muestra).
         ]
         return [(label, str(connection.get(key))) for label, key in fields if connection.get(key)]
 
@@ -1901,13 +1973,15 @@ class CloudSqlOpsApp(QMainWindow):
             try:
                 select_statement(query_text)
             except ValueError as error:
+                reason = self.protected_block_reason(query_text)
                 self.log_message(f"⚠️ La captura a disco requiere un SELECT independiente. {error}")
                 self.result_tabs.setCurrentWidget(self.messages_log)
-                if not self.confirm_protected_script():
+                if self.protected_enabled and not self.confirm_protected_script():
                     self.log_message("Run no ejecutado: modo protegido sin autorización. "
                                      "Usa el icono ⚠️ junto a Más para autorizar.")
-                    self.results_notice.setText("Run no ejecutado: modo protegido sin autorización. "
-                                                "Detalle en Log.")
+                    self.results_notice.setText("Run no ejecutado: modo protegido sin autorización "
+                                                f"({reason}). Detalle en Log.")
+                    self._show_protected_warning(reason)
                     return
                 protected_fallback = True
             if not protected_fallback:
@@ -1921,8 +1995,12 @@ class CloudSqlOpsApp(QMainWindow):
                                  ram_percent=settings["ram_percent"] if settings["ram_enabled"] else 0))
         if protected_fallback:
             scope = "selección" if self.query_editor.textCursor().hasSelection() else "script completo"
-            self.log_message(f"Modo protegido confirmado: {scope}, hasta 1.000 filas por "
-                             "resultado; sin captura ni historial. Ajustes conservados.")
+            if self.protected_enabled:
+                self.log_message(f"Modo protegido confirmado: {scope}, hasta 1.000 filas por "
+                                 "resultado; sin captura ni historial. Ajustes conservados.")
+            else:
+                self.log_message(f"Modo protegido desactivado: ejecutando {scope} sin autorización, "
+                                 "hasta 1.000 filas por resultado; sin captura ni historial.")
 
     def execute_plan(self, mode="estimated"):
         """Obtener el plan de ejecución sin modificar datos.
@@ -1988,6 +2066,8 @@ class CloudSqlOpsApp(QMainWindow):
         source_key = hashlib.sha256(source.encode("utf-8")).hexdigest()
         sql_hash = hashlib.sha256(sql.encode("utf-8")).hexdigest()
         self.protected_warning_action.setVisible(True)
+        self.protected_warning_button.setToolTip(
+            "⚠️ Bloqueado: %s. Pulsa para autorizar la ejecución." % self.protected_block_reason(sql))
         confirmations = self.config.get("settings.protected_scripts", {})
         if not isinstance(confirmations, dict):
             self.log_message("Confirmaciones de scripts no validas; se requiere autorizar nuevamente.")
@@ -2004,6 +2084,49 @@ class CloudSqlOpsApp(QMainWindow):
         self.log_message("🛡️ ATENCIÓN: EXEC y las sentencias de escritura se enviarán al servidor; "
                          "la cancelación no revierte cambios ya confirmados.")
         return False
+
+    def protected_block_reason(self, query_text):
+        """Motivo corto por el que el script cae en modo protegido."""
+        sql = (query_text or "").strip()
+        if len(sql) > 200_000:
+            return "supera 200.000 caracteres"
+        try:
+            select_statement(sql)
+        except ValueError as error:
+            return str(error)
+        return "el preview supera 1.000 filas o usa % de RAM"
+
+    def set_protected_enabled(self, enabled):
+        """Activar/desactivar el modo protegido (persiste en configuración)."""
+        self.protected_enabled = bool(enabled)
+        self.protected_toggle.blockSignals(True)
+        self.protected_toggle.setChecked(self.protected_enabled)
+        self.protected_toggle.blockSignals(False)
+        self._refresh_protected_toggle()
+        self.config.set("settings.protected_mode", self.protected_enabled)
+        if self.protected_enabled:
+            self.log_message("🛡️ Modo protegido activado: los scripts no capturables pedirán autorización.")
+        else:
+            self.log_message("🔓 Modo protegido desactivado: se ejecutará sin pedir autorización "
+                             "(límites de vista previa conservados).")
+
+    def _refresh_protected_toggle(self):
+        if self.protected_enabled:
+            self.protected_toggle.setText("🛡️")
+            self.protected_toggle.setToolTip("Modo protegido activado (clic para desactivar).")
+        else:
+            self.protected_toggle.setText("🔓")
+            self.protected_toggle.setToolTip("Modo protegido desactivado (clic para activar).")
+
+    def _show_protected_warning(self, reason):
+        self.protected_warning_action.setVisible(True)
+        self.protected_warning_button.setToolTip(
+            "⚠️ Bloqueado: %s. Pulsa para autorizar la ejecución." % reason)
+
+    def _hide_protected_warning(self):
+        self.protected_warning_action.setVisible(False)
+        self.protected_warning_button.setToolTip(
+            "Modo protegido: sin captura ni historial. Pulsa para autorizar la ejecución.")
 
     def authorize_protected_script(self):
         """Autorizar modo protegido para el contenido actual (sin diálogo)."""
@@ -2670,7 +2793,8 @@ class CloudSqlOpsApp(QMainWindow):
         finally:
             context = self._query_context
             self.audit.log_query_execution(
-                user="local-user" if context["alias"] == "LOCAL-Dev" else "azure-user",
+                user=("local-user" if context["alias"] == "LOCAL-Dev"
+                      else context.get("sql_user") or "azure-user"),
                 server=context["host"], database=context["database"],
                 query=context["query"], status=status,
                 duration=time.monotonic() - self._query_started,

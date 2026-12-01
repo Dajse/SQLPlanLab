@@ -282,9 +282,19 @@ def execute_preview(request: dict, on_progress=None) -> dict:
                            reason=f"limite de {preview_rows} filas")
         return result
 
-    token = sql_executor.get_database_token()
+    if request.get("auth_method") == "sql":
+        sql_user = (request.get("sql_user") or "").strip()
+        sql_password = request.get("sql_password") or ""
+        if not sql_user or not sql_password:
+            raise ValueError("Autenticación SQL requiere usuario y contraseña.")
+        connect = lambda: sql_executor.create_sql_auth_connection(  # noqa: E731
+            request["host"], request["database"], sql_user, sql_password)
+    else:
+        token = sql_executor.get_database_token()
+        connect = lambda: sql_executor.create_connection(  # noqa: E731
+            request["host"], request["database"], token)
     with contextlib.ExitStack() as resources:
-        conn = sql_executor.create_connection(request["host"], request["database"], token)
+        conn = connect()
         resources.callback(conn.close)
         conn.timeout = request["timeout"]
         cursor = conn.cursor()

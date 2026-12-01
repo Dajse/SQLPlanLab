@@ -1,5 +1,14 @@
 # ⚙️ CONFIGURACIÓN DE SERVIDORES
 
+## 🔐 Autenticación
+
+Dos métodos (se eligen en el diálogo de conexión):
+
+- **Azure CLI (`az login`)**: predeterminado, sin contraseñas.
+- **Usuario y contraseña de SQL Server**: se piden en el diálogo, viajan
+  solo en memoria al worker y **se borran al desconectar**; jamás se
+  guardan en `config.sh`, `config.json` ni en la auditoría.
+
 ## 📍 Ubicación del Archivo
 
 ```

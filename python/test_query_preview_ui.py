@@ -302,6 +302,48 @@ class QueryUITests(unittest.TestCase):
         self.assertIn("no es compatible con captura a disco", log)
         self.assertIs(self.window.result_tabs.currentWidget(), self.window.messages_log)
 
+    def test_protected_toggle_defaults_on_and_persists(self):
+        self.assertTrue(self.window.protected_enabled)
+        self.assertTrue(self.window.protected_toggle.isChecked())
+        self.window.set_protected_enabled(False)
+        self.assertFalse(self.window.protected_enabled)
+        self.assertFalse(self.window.protected_toggle.isChecked())
+        app_module.ConfigManager.return_value.set.assert_called_with(
+            "settings.protected_mode", False)
+
+    def test_protected_toggle_off_runs_without_authorization(self):
+        self.window.query_editor.setPlainText("SELECT 1;\nEXEC dbo.Report;")
+        self.window.limit_rows_check.setChecked(False)
+        self.window.save_settings()
+        self.window.set_protected_enabled(False)
+        with patch.object(self.window, "start_sql_task") as start:
+            self.window.execute_query()
+        start.assert_called_once()
+        self.assertEqual(start.call_args.args[0]["operation"], "preview")
+        log = self.window.messages_log.toPlainText()
+        self.assertNotIn("modo protegido sin autorización", log)
+        self.assertIn("sin pedir autorización", log)
+
+    def test_protected_toggle_on_blocks_again(self):
+        self.window.query_editor.setPlainText("SELECT 1;\nEXEC dbo.Report;")
+        self.window.limit_rows_check.setChecked(False)
+        self.window.save_settings()
+        self.window.set_protected_enabled(False)
+        self.window.set_protected_enabled(True)
+        with patch.object(self.window, "start_sql_task") as start:
+            self.window.execute_query()
+        start.assert_not_called()
+
+    def test_blocked_run_states_reason_on_button(self):
+        self.window.query_editor.setPlainText("SELECT 1;\nEXEC dbo.Report;")
+        self.window.limit_rows_check.setChecked(False)
+        self.window.save_settings()
+        with patch.object(self.window, "start_sql_task"):
+            self.window.execute_query()
+        tooltip = self.window.protected_warning_button.toolTip()
+        self.assertIn("SELECT independiente", tooltip)
+        self.assertIn("SELECT independiente", self.window.results_notice.text())
+
     def test_settings_restore_after_new_window(self):
         from config_manager import ConfigManager
         with tempfile.TemporaryDirectory() as folder:

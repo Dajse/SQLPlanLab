@@ -336,6 +336,21 @@ def is_transient_connect_error(exc: Exception) -> bool:
     return isinstance(state, str) and state.strip().upper() in TRANSIENT_CONNECT_STATES
 
 
+def _open_connection(conn_str: str, attrs: dict, attempts: int,
+                     retry_delay: float, login_timeout: int):
+    """Un intento de pyodbc.connect con reintento solo ante fallos transitorios."""
+    last_error = None
+    for attempt in range(1, attempts + 1):
+        try:
+            return pyodbc.connect(conn_str, attrs_before=attrs, timeout=login_timeout)
+        except Exception as exc:
+            last_error = exc
+            if attempt >= attempts or not is_transient_connect_error(exc):
+                raise
+            time.sleep(retry_delay * attempt)
+    raise last_error  # pragma: no cover - el loop siempre retorna o raise
+
+
 def create_connection(server: str, database: str, token, strategy: str = 'utf-8',
                       attempts: int = 3, retry_delay: float = 2.0,
                       login_timeout: int = 30):
@@ -345,18 +360,64 @@ def create_connection(server: str, database: str, token, strategy: str = 'utf-8'
         from python.ssl_preload import ensure_driver_ssl
     ensure_driver_ssl()
     conn_str, attrs = build_connection_string(server, database, token)
-    last_error = None
-    for attempt in range(1, attempts + 1):
+    conn = _open_connection(conn_str, attrs, attempts, retry_delay, login_timeout)
+    if strategy == 'utf-8':
+        conn.setdecoding(pyodbc.SQL_CHAR, encoding='latin-1')
+        conn.setdecoding(pyodbc.SQL_WCHAR, encoding='utf-8')
         try:
-            conn = pyodbc.connect(conn_str, attrs_before=attrs, timeout=login_timeout)
-            break
-        except Exception as exc:
-            last_error = exc
-            if attempt >= attempts or not is_transient_connect_error(exc):
-                raise
-            time.sleep(retry_delay * attempt)
-    else:
-        raise last_error  # pragma: no cover - el loop siempre hace break o raise
+            def fix_latin1(v):
+                if isinstance(v, str):
+                    try:
+                        return v.encode('latin-1').decode('utf-8')
+                    except Exception:
+                        return v
+                elif isinstance(v, bytes):
+                    try:
+                        return v.decode('utf-8')
+                    except Exception:
+                        return v.decode('latin-1', errors='replace')
+                return v
+            conn.add_output_converter(pyodbc.SQL_CHAR, fix_latin1)
+            conn.add_output_converter(pyodbc.SQL_VARCHAR, fix_latin1)
+        except Exception:
+            pass
+    elif strategy == 'latin-1':
+        conn.setdecoding(pyodbc.SQL_CHAR, encoding='latin-1')
+        conn.setdecoding(pyodbc.SQL_WCHAR, encoding='latin-1')
+    conn.autocommit = True
+    return conn
+
+
+def build_connection_string_sql(server: str, database: str,
+                                  username: str, password: str) -> str:
+    """Connection string con usuario/contraseña de SQL Server (sin token)."""
+    user = (username or "").strip()
+    secret = password or ""
+    if not user or not secret:
+        raise ValueError("Usuario y contraseña de SQL son obligatorios.")
+    return (
+        "Driver={ODBC Driver 18 for SQL Server};"
+        f"Server=tcp:{server},1433;"
+        f"Database={database};"
+        f"UID={user};"
+        f"PWD={secret};"
+        "Encrypt=yes;TrustServerCertificate=no;"
+        "Connection Timeout=30;"
+    )
+
+
+def create_sql_auth_connection(server: str, database: str, username: str,
+                               password: str, strategy: str = 'utf-8',
+                               attempts: int = 3, retry_delay: float = 2.0,
+                               login_timeout: int = 30):
+    """Conexión con usuario/contraseña; mismo reintento transitorio que token."""
+    try:
+        from ssl_preload import ensure_driver_ssl
+    except ImportError:  # importado como paquete python.*
+        from python.ssl_preload import ensure_driver_ssl
+    ensure_driver_ssl()
+    conn_str = build_connection_string_sql(server, database, username, password)
+    conn = _open_connection(conn_str, {}, attempts, retry_delay, login_timeout)
     if strategy == 'utf-8':
         conn.setdecoding(pyodbc.SQL_CHAR, encoding='latin-1')
         conn.setdecoding(pyodbc.SQL_WCHAR, encoding='utf-8')
