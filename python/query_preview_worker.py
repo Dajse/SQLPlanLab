@@ -160,6 +160,10 @@ def emit_progress(result):
     print(json.dumps({"progress": result}, ensure_ascii=False), flush=True)
 
 
+def emit_stage(stage):
+    print(json.dumps({"stage": stage}, ensure_ascii=False), flush=True)
+
+
 def watch_memory(operation="Consulta SQL", ram_percent=0):
     from memory_pressure import RamGuard
     ram = RamGuard(ram_percent)
@@ -218,7 +222,7 @@ def run_full_export(cursor, request: dict) -> dict:
             "stopped": ""}
 
 
-def execute_preview(request: dict, on_progress=None) -> dict:
+def execute_preview(request: dict, on_progress=None, on_stage=None) -> dict:
     import sql_executor
 
     preview_rows = request.get("preview_rows", 1000)
@@ -296,6 +300,8 @@ def execute_preview(request: dict, on_progress=None) -> dict:
             request["host"], request["database"], token)
     with contextlib.ExitStack() as resources:
         conn = connect()
+        if on_stage is not None:
+            on_stage("connected")
         resources.callback(conn.close)
         conn.timeout = request["timeout"]
         cursor = conn.cursor()
@@ -371,7 +377,7 @@ def main() -> int:
         threading.Thread(target=watch_memory,
                          kwargs={"ram_percent": percent},
                          daemon=True).start()
-        result = execute_preview(request, emit_progress)
+        result = execute_preview(request, emit_progress, emit_stage)
         print(json.dumps(result, ensure_ascii=False), flush=True)
         return 0
     except Exception as error:

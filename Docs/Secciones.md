@@ -107,13 +107,22 @@ y lo carga en `S5`; si ya no existe muestra el error en el Log).
 (vista previa, páginas de disco, totales, duración `hh:mm:ss.mmm`).
 Texto seleccionable.
 
-## S9 — Panel EJECUCIONES / MENSAJES SISTEMA
+## S9 — Panel EJECUCIONES / ETAPAS / MENSAJES SISTEMA
 
 - `MENSAJES SISTEMA` + `Limpiar`: lista de mensajes en orden de
   aparición (`app_messages_list`).
-- `EJECUCIONES` + `Ocultar`: archivo SQL actual (`history_source`),
-  lista de capturas (`execution_list`, doble clic carga la captura),
-  metadato de la seleccionada y botón `Actualizar historial`.
+- `ETAPAS` + total: barra de 4 fichas (`Conectar`, `Ejecutar`,
+  `Respuesta`, `Presentar`), cada una con su color y cronómetro.
+  La ficha activa se enciende; al terminar todo queda en verde con
+  su duración, en ámbar si fue parcial (`⚠ Parcial`) y en rojo la
+  etapa donde falló (`❌ Error`, `⏱ Timeout`, `⛔ Cancelada`).
+  El total muestra `En curso…` o el estado final con su tiempo.
+  Se reinicia con cada ejecución y con `Limpiar`; nunca queda colgada.
+- `EJECUCIONES` (sin botón: ocultar se hace con `»`, con
+  `Mostrar ejecuciones` del menú `Más` o con el cronómetro de `S3`):
+  archivo SQL actual (`history_source`), lista de capturas
+  (`execution_list`, doble clic carga la captura), metadato de la
+  seleccionada y botón `Actualizar historial`.
 - Botón de borde `»/«` para mostrar u ocultar el panel.
 
 ## Nombres acordados

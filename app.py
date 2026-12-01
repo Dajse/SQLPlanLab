@@ -1223,6 +1223,12 @@ class CloudSqlOpsApp(QMainWindow):
         self._result_context = None
         self._executed_sql = ""
         self._executed_sql_source = None
+        self._stage_status = ["idle"] * len(self.STAGE_DEFS)
+        self._stage_start = [None] * len(self.STAGE_DEFS)
+        self._stage_end = [None] * len(self.STAGE_DEFS)
+        self._stages_total_start = None
+        self._stages_total_end = None
+        self._stage_outcome = None
         self.elapsed_timer = QTimer(self)
         self.elapsed_timer.setInterval(200)
         self.elapsed_timer.timeout.connect(self.update_elapsed_time)
@@ -1899,12 +1905,24 @@ class CloudSqlOpsApp(QMainWindow):
         self.app_messages_list = QListWidget()
         self.app_messages_list.setToolTip("Mensajes del sistema en orden de aparición")
         history_layout.addWidget(self.app_messages_list, 1)
-        heading = QHBoxLayout()
-        heading.addWidget(QLabel("EJECUCIONES"))
-        hide_history = QPushButton("Ocultar")
-        hide_history.clicked.connect(lambda: self.history_toggle.setChecked(False))
-        heading.addWidget(hide_history)
-        history_layout.addLayout(heading)
+        stages_heading = QHBoxLayout()
+        stages_heading.addWidget(QLabel("ETAPAS"))
+        self.stages_total = QLabel("Sin ejecución.")
+        self.stages_total.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        stages_heading.addWidget(self.stages_total, 1)
+        history_layout.addLayout(stages_heading)
+        self.stages_row = QHBoxLayout()
+        self.stages_row.setContentsMargins(0, 0, 0, 0)
+        self.stage_chips = []
+        for definition in self.STAGE_DEFS:
+            chip = QLabel()
+            chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            chip.setWordWrap(True)
+            chip.setMinimumWidth(60)
+            self.stages_row.addWidget(chip, 1)
+            self.stage_chips.append(chip)
+        history_layout.addLayout(self.stages_row)
+        history_layout.addWidget(QLabel("EJECUCIONES"))
         self.history_source = QLabel("Sin archivo SQL (sesion libre)")
         self.history_source.setWordWrap(True)
         history_layout.addWidget(self.history_source)
@@ -1926,6 +1944,7 @@ class CloudSqlOpsApp(QMainWindow):
         splitter.setCollapsible(2, False)
         splitter.setCollapsible(3, True)
         splitter.setStretchFactor(2, 1)
+        self._render_stages()
         splitter.setSizes([PROJECTS_BASE_WIDTH, 220, 1050, 300])
         self.workspace_splitter = splitter
         self._history_panel_width = 300
@@ -3027,6 +3046,7 @@ class CloudSqlOpsApp(QMainWindow):
         if context.get("operation") in ("preview", "disk", "plan", "analysis", "full_export"):
             self.clear_executed_sql()
             self.set_executed_sql(context.get("query", ""), self.current_file)
+        self._stages_begin()
         self._query_context = context
         self._query_started = time.monotonic()
         self._last_duration = None
@@ -3090,7 +3110,10 @@ class CloudSqlOpsApp(QMainWindow):
                     return
                 try:
                     result = json.loads(line)
-                    if "progress" in result:
+                    if "stage" in result:
+                        self._on_worker_stage(result.get("stage"))
+                    elif "progress" in result:
+                        self._stages_progress_seen()
                         progress = result["progress"]
                         if "disk" in progress:
                             self._disk_rows = progress["disk"]["rows"]
@@ -3112,6 +3135,7 @@ class CloudSqlOpsApp(QMainWindow):
                             pending_preview = progress
                     else:
                         self._query_final = result
+                        self._stages_final_seen()
                 except (ValueError, KeyError, TypeError) as error:
                     self.stop_query("error", f"Respuesta SQL no valida: {error}")
                     return
@@ -3258,6 +3282,7 @@ class CloudSqlOpsApp(QMainWindow):
                                             if self._query_context["operation"] == "preview" else error_msg)
             self.log_message(f"{'⚠️' if status in ('timeout', 'cancelled') else '❌'} {error_msg[:2000]}")
         finally:
+            self._stages_finish(status)
             context = self._query_context
             self.audit.log_query_execution(
                 user=("local-user" if context["alias"] == "LOCAL-Dev"
@@ -3481,6 +3506,7 @@ class CloudSqlOpsApp(QMainWindow):
         self.results_text.clear()
         self.plan_widget.reset()
         self.clear_executed_sql()
+        self._stages_reset()
         self.results_notice.setText("Vista previa: maximo 1.000 filas y 8 MiB.")
         self.log_message("🗑️ Resultados limpios")
     
@@ -3495,6 +3521,21 @@ class CloudSqlOpsApp(QMainWindow):
     # Colores del marco del tiempo de ejecución mientras hay una consulta en curso.
     ELAPSED_FRAME_COLORS = ("#0078d4", "#0097a7", "#2e7d32", "#ef6c00")
 
+    # Etapas de ejecución para la barra de S9: nombre, etiqueta y color activo.
+    STAGE_DEFS = (
+        {"key": "connect", "label": "Conectar", "color": "#1976d2"},
+        {"key": "execute", "label": "Ejecutar", "color": "#ef6c00"},
+        {"key": "receive", "label": "Respuesta", "color": "#7b1fa2"},
+        {"key": "present", "label": "Presentar", "color": "#2e7d32"},
+    )
+    STAGE_OUTCOME_TEXT = {
+        "ok": "✔ Lista",
+        "partial": "⚠ Parcial",
+        "error": "❌ Error",
+        "timeout": "⏱ Timeout",
+        "cancelled": "⛔ Cancelada",
+    }
+
     def _set_elapsed_frame(self, color):
         """Pinta el rectángulo que enmarca el tiempo de ejecución."""
         self.elapsed_label.setStyleSheet(
@@ -3503,6 +3544,7 @@ class CloudSqlOpsApp(QMainWindow):
         )
 
     def update_elapsed_time(self):
+        self._tick_stages()
         total = int(time.monotonic() - self._query_started)
         hours, rest = divmod(total, 3600)
         minutes, seconds = divmod(rest, 60)
@@ -3615,6 +3657,168 @@ class CloudSqlOpsApp(QMainWindow):
             self.refresh_capture_history()
         except OSError as error:
             self.log_message(f"❌ No se pudo abrir el origen: {error}")
+
+    def _stages_reset(self):
+        """Dejar la barra de etapas en reposo (sin ejecución)."""
+        count = len(self.STAGE_DEFS)
+        self._stage_status = ["idle"] * count
+        self._stage_start = [None] * count
+        self._stage_end = [None] * count
+        self._stages_total_start = None
+        self._stages_total_end = None
+        self._stage_outcome = None
+        self._render_stages()
+
+    def _stages_begin(self):
+        """Reiniciar la barra al arrancar una ejecución: Conectar activa."""
+        self._stages_reset()
+        now = time.monotonic()
+        self._stages_total_start = now
+        self._stage_status[0] = "active"
+        self._stage_start[0] = now
+        self._render_stages()
+
+    def _stage_active_index(self):
+        for index, status in enumerate(self._stage_status):
+            if status == "active":
+                return index
+        return None
+
+    def _stage_complete(self, index, when=None):
+        """Marcar una etapa como terminada (conserva su inicio real)."""
+        moment = time.monotonic() if when is None else when
+        if self._stage_status[index] in ("done", "failed", "warn"):
+            return
+        if self._stage_start[index] is None:
+            self._stage_start[index] = moment
+        self._stage_end[index] = moment
+        self._stage_status[index] = "done"
+
+    def _stage_activate(self, index, when=None):
+        """Avanzar hasta una etapa; lo anterior queda terminado al instante."""
+        moment = time.monotonic() if when is None else when
+        if self._stage_outcome is not None:
+            return
+        current = self._stage_active_index()
+        if current is not None and index <= current:
+            return
+        for past in range(index):
+            self._stage_complete(past, moment)
+        if self._stage_status[index] == "idle":
+            self._stage_status[index] = "active"
+            self._stage_start[index] = moment
+        self._render_stages()
+
+    def _on_worker_stage(self, name):
+        """Evento del worker: solo 'connected' (conexión establecida)."""
+        if self._stage_outcome is not None:
+            return
+        if name == "connected":
+            self._stage_complete(0)
+            self._stage_activate(1)
+
+    def _stages_progress_seen(self):
+        """Primeros datos en curso: la ejecución ya corre, llega respuesta."""
+        if self._stage_outcome is not None:
+            return
+        self._stage_activate(2)
+
+    def _stages_final_seen(self):
+        """Resultado final recibido: pasa a formateo y presentación."""
+        if self._stage_outcome is not None:
+            return
+        self._stage_complete(2)
+        self._stage_activate(3)
+
+    def _stages_finish(self, outcome):
+        """Cerrar la barra en un estado terminal real: nunca queda colgada.
+
+        outcome: success | partial | error | timeout | cancelled.
+        """
+        if outcome == "success":
+            outcome = "ok"
+        if self._stage_outcome is not None:
+            return
+        now = time.monotonic()
+        if self._stages_total_start is None:
+            self._stages_total_start = now
+        active = self._stage_active_index()
+        if outcome == "ok":
+            for index in range(len(self.STAGE_DEFS)):
+                self._stage_complete(index, now)
+        elif outcome == "partial":
+            for index in range(3):
+                self._stage_complete(index, now)
+            if self._stage_start[3] is None:
+                self._stage_start[3] = now
+            self._stage_end[3] = now
+            self._stage_status[3] = "warn"
+        else:
+            target = active if active is not None else 0
+            if self._stage_start[target] is None:
+                self._stage_start[target] = now
+            self._stage_end[target] = now
+            self._stage_status[target] = "failed"
+        self._stages_total_end = now
+        self._stage_outcome = outcome
+        self._render_stages()
+
+    def _stage_elapsed(self, index, now):
+        start = self._stage_start[index]
+        if start is None:
+            return 0.0
+        end = self._stage_end[index]
+        return max(0.0, (end if end is not None else now) - start)
+
+    def _render_stages(self):
+        """Pintar las 4 fichas y el total según el estado real."""
+        if not getattr(self, "stage_chips", None):
+            return
+        now = time.monotonic()
+        symbols = {"idle": "○", "active": "●", "done": "✔",
+                   "failed": "✖", "warn": "⚠"}
+        for index, definition in enumerate(self.STAGE_DEFS):
+            status = self._stage_status[index]
+            elapsed = self.format_duration(self._stage_elapsed(index, now))
+            text = f"{symbols[status]} {definition['label']}\n{elapsed}"
+            self.stage_chips[index].setText(text)
+            if status == "active":
+                color = definition["color"]
+                style = (f"QLabel {{ border: 2px solid {color}; color: {color}; "
+                         f"background: #ffffff; border-radius: 4px; padding: 4px; "
+                         f"font-weight: bold; }}")
+            elif status == "done":
+                style = ("QLabel { border: 1px solid #2e7d32; color: #1b5e20; "
+                         "background: #e8f5e9; border-radius: 4px; padding: 4px; }")
+            elif status == "failed":
+                style = ("QLabel { border: 2px solid #c62828; color: #ffffff; "
+                         "background: #c62828; border-radius: 4px; padding: 4px; "
+                         "font-weight: bold; }")
+            elif status == "warn":
+                style = ("QLabel { border: 2px solid #f9a825; color: #7a5c00; "
+                         "background: #fff8e1; border-radius: 4px; padding: 4px; "
+                         "font-weight: bold; }")
+            else:
+                style = ("QLabel { border: 1px solid #9e9e9e; color: #9e9e9e; "
+                         "background: transparent; border-radius: 4px; padding: 4px; }")
+            self.stage_chips[index].setStyleSheet(style)
+        if self._stage_outcome is not None:
+            total = self.format_duration(
+                max(0.0, (self._stages_total_end or now)
+                    - (self._stages_total_start or now)))
+            self.stages_total.setText(
+                f"{self.STAGE_OUTCOME_TEXT[self._stage_outcome]} {total}")
+        elif self._stages_total_start is not None:
+            total = self.format_duration(max(0.0, now - self._stages_total_start))
+            self.stages_total.setText(f"En curso… {total}")
+        else:
+            self.stages_total.setText("Sin ejecución.")
+
+    def _tick_stages(self):
+        """Refrescar cronómetros mientras hay una ejecución en curso."""
+        if (self.query_process is not None and self._stage_outcome is None
+                and self._stages_total_start is not None):
+            self._render_stages()
     
     def export_results(self, kind=None):
         """Export results"""
