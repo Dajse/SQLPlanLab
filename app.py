@@ -19,6 +19,7 @@ from datetime import datetime
 from pathlib import Path
 
 CAPTURES_DIRECTORY = Path(__file__).resolve().parent / "captures"
+APP_ICON_PATH = Path(__file__).resolve().parent / "Docs" / "IMG" / "logo.png"
 MAX_APP_MESSAGES = 300
 
 from PyQt6.QtWidgets import (
@@ -33,7 +34,7 @@ from PyQt6.QtCore import (
     Qt, QTimer, pyqtSignal, QThread, QObject, QSize, QUrl,
     QAbstractTableModel, QModelIndex, QProcess
 )
-from PyQt6.QtGui import QFont, QColor, QBrush, QIcon, QTextCursor, QActionGroup, QKeySequence, QShortcut, QDesktopServices
+from PyQt6.QtGui import QFont, QColor, QBrush, QIcon, QPixmap, QTextCursor, QActionGroup, QKeySequence, QShortcut, QDesktopServices
 
 # Suprimir logs INFO de azure-identity y sql_executor
 logging.getLogger('azure.identity').setLevel(logging.WARNING)
@@ -181,7 +182,18 @@ class ServerConnectionDialog(QDialog):
         """Setup dialog UI"""
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 20, 20, 20)
-        
+
+        # Logo de la aplicación
+        if APP_ICON_PATH.exists():
+            logo_pixmap = QPixmap(str(APP_ICON_PATH))
+            if not logo_pixmap.isNull():
+                logo_label = QLabel()
+                logo_label.setPixmap(
+                    logo_pixmap.scaledToHeight(64, Qt.TransformationMode.SmoothTransformation)
+                )
+                logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                layout.addWidget(logo_label)
+
         # Servidor
         layout.addWidget(QLabel("🖥️ Servidor:"))
         self.server_combo = QComboBox()
@@ -1129,6 +1141,8 @@ class CloudSqlOpsApp(QMainWindow):
         super().__init__()
         self.setWindowTitle("SQLPlanLab - Azure SQL Query Manager")
         self.setGeometry(100, 100, 1800, 1000)
+        if APP_ICON_PATH.exists():
+            self.setWindowIcon(QIcon(str(APP_ICON_PATH)))
         
         # Initialize backend managers
         self.config = ConfigManager()
@@ -3642,6 +3656,9 @@ class CloudSqlOpsApp(QMainWindow):
 
 def main():
     app = QApplication(sys.argv)
+    app.setApplicationName("SQLPlanLab")
+    if APP_ICON_PATH.exists():
+        app.setWindowIcon(QIcon(str(APP_ICON_PATH)))
     window = CloudSqlOpsApp()
     window.show()
     sys.exit(app.exec())
