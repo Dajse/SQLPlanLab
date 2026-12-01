@@ -24,7 +24,7 @@ MAX_APP_MESSAGES = 300
 
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
-    QTabWidget, QSplitter, QListWidget, QListWidgetItem, QTextEdit,
+    QTabWidget, QSplitter, QListWidget, QListWidgetItem, QTextEdit, QPlainTextEdit,
     QTableWidget, QPushButton, QLineEdit, QLabel,
     QComboBox, QSpinBox, QCheckBox, QMessageBox, QDialog, QFrame,
     QHeaderView, QAbstractItemView, QTreeWidget, QTreeWidgetItem, QFileDialog,
@@ -1221,6 +1221,8 @@ class CloudSqlOpsApp(QMainWindow):
         self._query_stop_reason = ""
         self._result_sets = []
         self._result_context = None
+        self._executed_sql = ""
+        self._executed_sql_source = None
         self.elapsed_timer = QTimer(self)
         self.elapsed_timer.setInterval(200)
         self.elapsed_timer.timeout.connect(self.update_elapsed_time)
@@ -1733,6 +1735,11 @@ class CloudSqlOpsApp(QMainWindow):
         export_menu.addAction("Reporte (.html)", self.export_html_report)
         self.add_toolbar_menu(self.results_toolbar, "Download", export_menu)
         self.results_toolbar.addAction("Copy", self.copy_results)
+        sql_view_action = self.results_toolbar.addAction("SQL")
+        sql_view_action.setCheckable(True)
+        sql_view_action.setToolTip("Ver el SQL enviado al servidor para el resultado actual (solo lectura)")
+        self.result_view_actions.addAction(sql_view_action)
+        sql_view_action.triggered.connect(lambda checked=False: self.result_tabs.setCurrentIndex(4))
         self.count_btn = self.results_toolbar.addAction("Total...", self.count_results)
         self.count_btn.setToolTip("Calcular total con una consulta independiente")
         self.count_btn.setEnabled(False)
@@ -1840,6 +1847,35 @@ class CloudSqlOpsApp(QMainWindow):
         self.result_tabs.addTab(self.messages_log, "Log")
         self.plan_widget = PlanWidget()
         self.result_tabs.addTab(self.plan_widget, "Plan")
+        self.executed_sql_tab = QWidget()
+        sql_tab_layout = QVBoxLayout(self.executed_sql_tab)
+        sql_tab_layout.setContentsMargins(0, 0, 0, 0)
+        sql_tab_layout.setSpacing(0)
+        self.executed_sql_view = QPlainTextEdit()
+        self.executed_sql_view.setReadOnly(True)
+        self.executed_sql_view.setFont(QFont("Monaco", 10))
+        self.executed_sql_view.setStyleSheet("QPlainTextEdit { border: 1px solid #ccc; }")
+        self.executed_sql_view.setPlaceholderText(
+            "Sin SQL ejecutado. Ejecuta una consulta para ver aquí lo enviado al servidor.")
+        sql_tab_layout.addWidget(self.executed_sql_view, 1)
+        sql_footer = QWidget()
+        sql_footer_layout = QHBoxLayout(sql_footer)
+        sql_footer_layout.setContentsMargins(4, 4, 4, 4)
+        self.executed_sql_info = QLabel("Sin SQL ejecutado.")
+        self.executed_sql_info.setWordWrap(True)
+        self.executed_sql_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        self.executed_sql_info.setStyleSheet("QLabel { padding: 2px 4px; font-size: 11px; }")
+        sql_footer_layout.addWidget(self.executed_sql_info, 1)
+        self.executed_sql_copy_btn = QPushButton("Copiar SQL")
+        self.executed_sql_copy_btn.setToolTip("Copiar al portapapeles el SQL mostrado (solo lectura)")
+        self.executed_sql_copy_btn.clicked.connect(self.copy_executed_sql)
+        sql_footer_layout.addWidget(self.executed_sql_copy_btn)
+        self.goto_origin_btn = QPushButton("Ir a origen")
+        self.goto_origin_btn.setToolTip("Abrir en el panel de ejecución el archivo del que salió este SQL")
+        self.goto_origin_btn.clicked.connect(self.goto_sql_origin)
+        sql_footer_layout.addWidget(self.goto_origin_btn)
+        sql_tab_layout.addWidget(sql_footer)
+        self.result_tabs.addTab(self.executed_sql_tab, "SQL")
         self.result_tabs.currentChanged.connect(self.on_result_view_changed)
         self.database_tree.loadingChanged.connect(self.metadata_label.setVisible)
         self.database_tree.message.connect(self.log_message)
@@ -2822,6 +2858,7 @@ class CloudSqlOpsApp(QMainWindow):
                 + " | Valores acotados (detalle en Messages)."
                 f" {result['disk']['reason']}" + self.duration_suffix())
             self.update_disk_controls()
+            self.refresh_sql_footer()
             if ((CAPTURES_DIRECTORY / "history.sqlite").exists()
                     and (result["disk"]["state"] != "running" or self.query_process is not None)):
                 self.record_capture_state(self._disk_path, result["disk"])
@@ -2952,6 +2989,7 @@ class CloudSqlOpsApp(QMainWindow):
         if self._results_stopped:
             messages.append(self._results_stopped)
         self.results_text.setPlainText("\n".join(messages))
+        self.refresh_sql_footer()
         self.show_results_mode("table" if self._result_sets else "text")
 
     def count_results(self):
@@ -2986,6 +3024,9 @@ class CloudSqlOpsApp(QMainWindow):
                                  result_index=index, timeout=self._saved_query_settings["timeout"]))
 
     def start_sql_task(self, context):
+        if context.get("operation") in ("preview", "disk", "plan", "analysis", "full_export"):
+            self.clear_executed_sql()
+            self.set_executed_sql(context.get("query", ""), self.current_file)
         self._query_context = context
         self._query_started = time.monotonic()
         self._last_duration = None
@@ -3439,6 +3480,7 @@ class CloudSqlOpsApp(QMainWindow):
         self.count_btn.setEnabled(False)
         self.results_text.clear()
         self.plan_widget.reset()
+        self.clear_executed_sql()
         self.results_notice.setText("Vista previa: maximo 1.000 filas y 8 MiB.")
         self.log_message("🗑️ Resultados limpios")
     
@@ -3479,6 +3521,100 @@ class CloudSqlOpsApp(QMainWindow):
         writer.writerows(self.results_model.rows)
         QApplication.clipboard().setText(output.getvalue())
         self.log_message("📋 Vista previa copiada; no incluye las filas recortadas.")
+
+    @staticmethod
+    def executed_sql_stats(sql):
+        """Contar líneas, caracteres y comentarios del SQL mostrado."""
+        text = sql or ""
+        lines = text.splitlines()
+        dash_comments = sum(1 for line in lines if line.strip().startswith("--"))
+        block_comments = text.count("/*")
+        return {
+            "lines": len(lines),
+            "chars": len(text),
+            "dash_comments": dash_comments,
+            "block_comments": block_comments,
+        }
+
+    def executed_sql_result_rows(self):
+        """Filas del resultado actual para el pie de la pestaña SQL."""
+        if getattr(self, "_disk_path", None):
+            return self._disk_rows
+        return sum(len(preview.get("rows", [])) for preview in (self._result_sets or []))
+
+    def set_executed_sql(self, sql, source=None):
+        """Guardar el SQL enviado al servidor y mostrarlo (solo lectura)."""
+        self._executed_sql = sql or ""
+        self._executed_sql_source = source
+        self.executed_sql_view.setPlainText(self._executed_sql)
+        self.refresh_sql_footer()
+
+    def clear_executed_sql(self):
+        """Limpiar la pestaña SQL (se llama antes de cada ejecución)."""
+        self._executed_sql = ""
+        self._executed_sql_source = None
+        self.executed_sql_view.clear()
+        self.executed_sql_info.setText("Sin SQL ejecutado.")
+
+    def refresh_sql_footer(self):
+        """Actualizar el pie con líneas, comentarios, filas y archivo de origen."""
+        if not self._executed_sql:
+            self.executed_sql_info.setText("Sin SQL ejecutado.")
+            return
+        stats = self.executed_sql_stats(self._executed_sql)
+        source = self._executed_sql_source
+        if source:
+            origin = f"{Path(source).parent.name}/{Path(source).name}"
+        else:
+            origin = "sesión libre (sin archivo)"
+        self.executed_sql_info.setText(
+            f"Líneas: {stats['lines']} | Caracteres: {stats['chars']} | "
+            f"Comentarios: {stats['dash_comments']} línea(s) --, "
+            f"{stats['block_comments']} bloque(s) /* */ | "
+            f"Filas resultado: {self.executed_sql_result_rows()}\n"
+            f"Archivo: {origin}")
+        self.executed_sql_info.setToolTip(str(source) if source else "")
+
+    def copy_executed_sql(self):
+        """Copiar al portapapeles el SQL de la pestaña SQL."""
+        if not self._executed_sql:
+            self.log_message("Sin SQL ejecutado para copiar.")
+            return
+        QApplication.clipboard().setText(self._executed_sql)
+        self.log_message("📋 SQL ejecutado copiado.")
+
+    def goto_sql_origin(self):
+        """Cargar en el panel de ejecución el archivo origen del SQL mostrado."""
+        source = self._executed_sql_source
+        if not source:
+            self.log_message("El SQL actual no tiene archivo de origen (sesión libre).")
+            return
+        path = Path(source)
+        if not path.is_file():
+            self.log_message(f"❌ No existe el archivo de origen: {source}")
+            return
+        try:
+            self.perform_auto_save()
+            if self._dirty_files:
+                self.log_message("No se abrió el origen: no se pudieron guardar los cambios pendientes.")
+                return
+            with open(path, 'r', encoding='utf-8') as handle:
+                content = handle.read()
+            self.current_file = str(path)
+            self.query_editor.setPlainText(content)
+            if str(path) in self._dirty_files:
+                self._dirty_files.remove(str(path))
+            item = self.projects_tree.find_file_item(str(path))
+            if item is not None:
+                parent = item.parent()
+                if parent is not None:
+                    self.projects_tree.expandItem(parent)
+                self.projects_tree.setCurrentItem(item)
+                self.projects_tree.scrollToItem(item)
+            self.log_message(f"📄 Origen cargado: {path.parent.name}/{path.name}")
+            self.refresh_capture_history()
+        except OSError as error:
+            self.log_message(f"❌ No se pudo abrir el origen: {error}")
     
     def export_results(self, kind=None):
         """Export results"""
