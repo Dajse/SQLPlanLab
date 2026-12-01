@@ -23,6 +23,14 @@ rendimiento y exportación de resultados, paquetes completos y reportes HTML.
   papelera; administración de servidores (`config.sh`) desde el diálogo de
   conexión con validación y prueba.
 
+## 🖥️ Vistazo
+
+![Conexión y servidores](Docs/IMG/Inicio.png)
+
+![Editor y resultados](Docs/IMG/principal.png)
+
+![Plan de ejecución: tabla, gráfico y XML](Docs/IMG/Plan.png)
+
 ## 🚀 Inicio rápido
 
 ```bash

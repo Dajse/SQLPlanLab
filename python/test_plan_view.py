@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from plan_view import PlanWidget, layout_positions  # noqa: E402
 from query_plan import sample_plan  # noqa: E402
+from PyQt6.QtCore import Qt  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 
@@ -80,6 +81,43 @@ class PlanWidgetSelectionTests(unittest.TestCase):
     def test_xml_view_without_xml_shows_placeholder(self):
         self.widget.show_plan(mixed_plan())
         self.assertIn("no disponible", self.widget.xml_view.toPlainText())
+
+    def test_graph_zoom_stays_within_bounds(self):
+        self.widget.show_plan(mixed_plan())
+        self.widget._set_view(1)
+        view = self.widget.graph
+        start = view.transform().m11()
+        view.zoom_by(1.25)
+        self.assertGreater(view.transform().m11(), start)
+        for _ in range(30):
+            view.zoom_by(0.5)
+        self.assertGreaterEqual(view.transform().m11(), 0.1)
+        for _ in range(30):
+            view.zoom_by(2.0)
+        self.assertLessEqual(view.transform().m11(), 5.0)
+
+    def test_trackpad_zoom_native_gesture(self):
+        from PyQt6.QtCore import QPointF
+        from PyQt6.QtGui import QNativeGestureEvent, QPointingDevice
+        self.widget.show_plan(mixed_plan())
+        self.widget._set_view(1)
+        view = self.widget.graph
+        base = view.transform().m11()
+        event = QNativeGestureEvent(
+            Qt.NativeGestureType.ZoomNativeGesture,
+            QPointingDevice.primaryPointingDevice(),
+            QPointF(10, 10), QPointF(10, 10), QPointF(10, 10), 1.5, 0, 0)
+        QApplication.sendEvent(view.viewport(), event)
+        self.assertGreater(view.transform().m11(), base)
+
+    def test_graph_zoom_buttons_follow_view(self):
+        self.widget.show_plan(mixed_plan())
+        self.widget._set_view(1)
+        self.assertFalse(self.widget.zoom_in_btn.isHidden())
+        self.assertFalse(self.widget.zoom_out_btn.isHidden())
+        self.widget._set_view(0)
+        self.assertTrue(self.widget.zoom_in_btn.isHidden())
+        self.assertTrue(self.widget.zoom_out_btn.isHidden())
 
 
 if __name__ == "__main__":

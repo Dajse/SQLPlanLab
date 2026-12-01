@@ -1,13 +1,14 @@
 """Plan widgets: operator table plus node-link graph for SHOWPLAN data."""
 import math
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QBrush, QColor, QFont, QPen
+from PyQt6.QtCore import QEvent, Qt
+from PyQt6.QtGui import QBrush, QColor, QFont, QPen, QTransform
 from PyQt6.QtWidgets import (QComboBox, QFileDialog, QGraphicsLineItem,
                              QGraphicsRectItem, QGraphicsScene,
                              QGraphicsSimpleTextItem, QGraphicsView, QHBoxLayout,
-                             QLabel, QPlainTextEdit, QPushButton, QStackedWidget,
-                             QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                             QLabel, QPinchGesture, QPlainTextEdit, QPushButton,
+                             QStackedWidget, QTableWidget, QTableWidgetItem,
+                             QVBoxLayout, QWidget)
 
 NODE_W, NODE_H = 236, 72
 GAP_X, GAP_Y = 90, 26
@@ -202,6 +203,11 @@ class PlanTableWidget(QTableWidget):
         return None
 
 
+MIN_ZOOM = 0.1
+MAX_ZOOM = 5.0
+ZOOM_STEP = 1.25
+
+
 class PlanGraphView(QGraphicsView):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -210,6 +216,9 @@ class PlanGraphView(QGraphicsView):
         self._nodes = []
         self._details_callback = None
         self._scene.selectionChanged.connect(self._on_selection)
+        # Sin grabGesture(PinchGesture): en macOS el trackpad emite gestos
+        # nativos y el gesture-manager los devora si hay un grab activo
+        # (tembleque sin zoom). El pellizco se atiende en viewportEvent.
 
     def set_details_callback(self, callback):
         self._details_callback = callback
@@ -255,10 +264,48 @@ class PlanGraphView(QGraphicsView):
                 self._details_callback(item.node)
                 return
 
+    def zoom_by(self, factor):
+        """Acercar (>1) o alejar (<1) con límites para no perder el gráfico."""
+        try:
+            factor = float(factor)
+        except (TypeError, ValueError):
+            return
+        if factor <= 0:
+            return
+        current = self.transform().m11() or 1.0
+        clamped = min(MAX_ZOOM, max(MIN_ZOOM, current * factor))
+        self.setTransform(QTransform.fromScale(clamped, clamped))
+
+    def zoom_in(self):
+        self.zoom_by(ZOOM_STEP)
+
+    def zoom_out(self):
+        self.zoom_by(1.0 / ZOOM_STEP)
+
+    def event(self, event):
+        if event.type() == QEvent.Type.Gesture:
+            pinch = event.gesture(Qt.GestureType.PinchGesture)
+            if isinstance(pinch, QPinchGesture):
+                last = pinch.lastScaleFactor() or 1.0
+                if last:
+                    self.zoom_by(pinch.scaleFactor() / last)
+                event.accept()
+                return True
+        return super().event(event)
+
+    def viewportEvent(self, event):
+        # En macOS el trackpad no emite QPinchGesture sino gestos nativos;
+        # value() ya es el factor incremental de este paso.
+        if event.type() == QEvent.Type.NativeGesture:
+            if event.gestureType() == Qt.NativeGestureType.ZoomNativeGesture:
+                self.zoom_by(event.value())
+                event.accept()
+                return True
+        return super().viewportEvent(event)
+
     def wheelEvent(self, event):
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
-            self.scale(factor, factor)
+            self.zoom_by(1.15 if event.angleDelta().y() > 0 else 1 / 1.15)
         else:
             super().wheelEvent(event)
 
@@ -298,6 +345,16 @@ class PlanWidget(QWidget):
         self.fit_btn.clicked.connect(self._fit_graph)
         self.fit_btn.setVisible(False)
         bar.addWidget(self.fit_btn)
+        self.zoom_in_btn = QPushButton("+")
+        self.zoom_in_btn.setToolTip("Acercar (también: Ctrl+rueda o pellizcar)")
+        self.zoom_in_btn.clicked.connect(lambda: self.graph.zoom_in())
+        self.zoom_in_btn.setVisible(False)
+        bar.addWidget(self.zoom_in_btn)
+        self.zoom_out_btn = QPushButton("−")
+        self.zoom_out_btn.setToolTip("Alejar (también: Ctrl+rueda o pellizcar)")
+        self.zoom_out_btn.clicked.connect(lambda: self.graph.zoom_out())
+        self.zoom_out_btn.setVisible(False)
+        bar.addWidget(self.zoom_out_btn)
         self.xml_download_btn = QPushButton("Descargar XML")
         self.xml_download_btn.setToolTip("Guardar el XML del lote actual (.sqlplan)")
         self.xml_download_btn.clicked.connect(self._download_xml)
@@ -380,6 +437,8 @@ class PlanWidget(QWidget):
         self.graph_btn.setChecked(index == 1)
         self.xml_btn.setChecked(index == 2)
         self.fit_btn.setVisible(index == 1)
+        self.zoom_in_btn.setVisible(index == 1)
+        self.zoom_out_btn.setVisible(index == 1)
         self.xml_download_btn.setVisible(index == 2)
         if index == 1:
             self._fit_graph()
