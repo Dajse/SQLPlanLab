@@ -1799,7 +1799,20 @@ class CloudSqlOpsApp(QMainWindow):
         export_menu.addAction("Paquete completo (.zip)", self.export_bundle)
         export_menu.addAction("Reporte (.html)", self.export_html_report)
         self.add_toolbar_menu(self.results_toolbar, "Download", export_menu)
-        self.results_toolbar.addAction("Copy", self.copy_results)
+        self.copy_button = QToolButton()
+        self.copy_button.setText("Copy")
+        self.copy_button.setToolTip("Copiar la selección (o todo con cabecera si no hay selección)")
+        self.copy_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.copy_button.clicked.connect(lambda checked=False: self.copy_results("auto"))
+        copy_menu = QMenu(self)
+        copy_menu.addAction("Copiar con cabecera",
+                            lambda checked=False: self.copy_results("header"))
+        copy_menu.addAction("Copiar sin cabecera",
+                            lambda checked=False: self.copy_results("plain"))
+        copy_menu.addAction("Copiar todo",
+                            lambda checked=False: self.copy_results("all"))
+        self.copy_button.setMenu(copy_menu)
+        self.results_toolbar.addWidget(self.copy_button)
         sql_view_action = self.results_toolbar.addAction("SQL")
         sql_view_action.setCheckable(True)
         sql_view_action.setToolTip("Ver el SQL enviado al servidor para el resultado actual (solo lectura)")
@@ -3082,6 +3095,8 @@ class CloudSqlOpsApp(QMainWindow):
                                   border: 0px; border-right: 1px solid #d4dce5;
                                   border-bottom: 2px solid #0078d4; font-weight: bold; }
         """)
+        self.bind_shortcut(table, QKeySequence.StandardKey.Copy,
+                           lambda: self.copy_results("plain"))
         return table, model
 
     @staticmethod
@@ -3694,15 +3709,43 @@ class CloudSqlOpsApp(QMainWindow):
             self._elapsed_color_index = (self._elapsed_color_index + 1) % len(self.ELAPSED_FRAME_COLORS)
             self._set_elapsed_frame(self.ELAPSED_FRAME_COLORS[self._elapsed_color_index])
     
-    def copy_results(self):
-        """Copy results"""
+    def copy_results(self, mode="auto"):
+        """Copiar la grilla visible en formato tabla (TSV).
+
+        mode: auto (selección si la hay, si no todo con cabecera),
+        header (alcance actual con cabecera), plain (alcance actual
+        sin cabecera) o all (todo con cabecera, ignora la selección).
+        """
         import io
+        model = self.results_model
+        selected = set()
+        selection_model = self.results_table.selectionModel()
+        if selection_model is not None and mode != "all":
+            for index in selection_model.selectedIndexes():
+                selected.add((index.row(), index.column()))
+        if selected:
+            rows = sorted({row for row, _ in selected})
+            columns = sorted({column for _, column in selected})
+            cells = [[model.rows[row][column] for column in columns] for row in rows]
+            header = [model.columns[column] for column in columns]
+            scope = f"selección ({len(rows)}x{len(columns)})"
+        else:
+            cells = [list(row) for row in model.rows]
+            header = list(model.columns)
+            scope = "todo"
+        with_header = mode in ("all", "header") or (mode == "auto" and not selected)
         output = io.StringIO()
         writer = csv.writer(output, delimiter="\t")
-        writer.writerow(self.results_model.columns)
-        writer.writerows(self.results_model.rows)
+        if with_header:
+            writer.writerow(header)
+        writer.writerows(cells)
         QApplication.clipboard().setText(output.getvalue())
-        self.log_message("📋 Vista previa copiada; no incluye las filas recortadas.")
+        if not cells and not header:
+            self.log_message("Sin celdas para copiar.")
+        elif with_header:
+            self.log_message(f"📋 Copiado {scope} con cabecera; no incluye las filas recortadas.")
+        else:
+            self.log_message(f"📋 Copiado {scope} sin cabecera; no incluye las filas recortadas.")
 
     @staticmethod
     def executed_sql_stats(sql):

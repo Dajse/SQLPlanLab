@@ -80,8 +80,15 @@ class ResultSqlTabTests(unittest.TestCase):
         self.assertTrue(self.window.executed_sql_view.isReadOnly())
         flag = app_module.Qt.TextInteractionFlag.TextSelectableByMouse
         self.assertTrue(self.window.executed_sql_info.textInteractionFlags() & flag)
-        texts = [action.text() for action in self.window.results_toolbar.actions()]
-        self.assertLess(texts.index("Copy"), texts.index("SQL"))
+        copy_buttons = [button for button in
+                        self.window.results_toolbar.findChildren(app_module.QToolButton)
+                        if button.text() == "Copy"]
+        self.assertEqual(len(copy_buttons), 1)
+        self.assertEqual([action.text() for action in copy_buttons[0].menu().actions()],
+                         ["Copiar con cabecera", "Copiar sin cabecera", "Copiar todo"])
+        sql_actions = [action for action in self.window.results_toolbar.actions()
+                       if action.text() == "SQL"]
+        self.assertEqual(len(sql_actions), 1)
         view_texts = [action.text() for action in self.window.result_view_actions.actions()]
         self.assertEqual(view_texts, ["Results", "Messages", "Log", "Plan", "SQL"])
         self.window.result_view_actions.actions()[4].trigger()

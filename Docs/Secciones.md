@@ -84,7 +84,9 @@ Autoguardado cada 5 s. `Cmd+Enter` ejecuta.
 
 Vistas `Results Messages Log Plan` (conmutan `S7`), menú `Download`
 (vista previa `.csv/.json/.xlsx`, por conjunto, todo completo, `.zip`,
-reporte `.html`), `Copy` (copia la grilla visible), `SQL` (abre la
+reporte `.html`), `Copy` (copia la selección en TSV, o todo con
+cabecera si no hay selección; `▾` elige con cabecera, sin cabecera
+o todo; `Ctrl+C` en la grilla equivale a sin cabecera), `SQL` (abre la
 pestaña SQL), `Total...` (conteo con consulta aparte), `Limpiar`,
 paginación de disco `◀ Pag. n/m ▶ Filas: n Actualizar` (solo visible
 con captura en disco), y búsqueda `Buscar en resultados... ↑ ↓`.
