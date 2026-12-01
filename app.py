@@ -1134,6 +1134,46 @@ class ClickableLabel(QLabel):
             self.clicked.emit()
 
 
+class ElapsedLabel(ClickableLabel):
+    """Contador HH:MM:SS: al pasar el mouse muestra '>' con la duración
+    desarrollada y al pulsar alterna el panel de ejecuciones."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._hours = self._minutes = self._seconds = 0
+        self._hover = False
+        self._refresh()
+
+    def set_elapsed(self, hours, minutes, seconds):
+        self._hours, self._minutes, self._seconds = hours, minutes, seconds
+        self._refresh()
+
+    def enterEvent(self, event):
+        self._hover = True
+        self._refresh()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hover = False
+        self._refresh()
+        super().leaveEvent(event)
+
+    @staticmethod
+    def _unit(value, singular, plural):
+        return f"{value} {singular if value == 1 else plural}"
+
+    def _compact(self):
+        return f"{self._hours:02d}:{self._minutes:02d}:{self._seconds:02d}"
+
+    def _verbose(self):
+        return (f"{self._unit(self._hours, 'hora', 'horas')}, "
+                f"{self._unit(self._minutes, 'minuto', 'minutos')}, "
+                f"{self._unit(self._seconds, 'segundo', 'segundos')}")
+
+    def _refresh(self):
+        self.setText(f"> {self._verbose()}" if self._hover else self._compact())
+
+
 class CloudSqlOpsApp(QMainWindow):
     """Main application window"""
     
@@ -1564,6 +1604,17 @@ class CloudSqlOpsApp(QMainWindow):
         self._refresh_protected_toggle()
         self.editor_toolbar.addWidget(self.protected_toggle)
         self.add_toolbar_spacer(self.editor_toolbar)
+        self.elapsed_label = ElapsedLabel()
+        elapsed_font = QFont("Monaco", 14)
+        elapsed_font.setBold(True)
+        self.elapsed_label.setFont(elapsed_font)
+        self.elapsed_label.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.elapsed_label.setToolTip("Clic para mostrar/ocultar el panel de ejecuciones")
+        self.elapsed_label.clicked.connect(self.toggle_history_from_elapsed)
+        self._elapsed_color_index = 0
+        self._elapsed_last_second = -1
+        self._set_elapsed_frame("#9e9e9e")
+        self.editor_toolbar.addWidget(self.elapsed_label)
         self.policy_label = QLabel()
         self.policy_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
         self.editor_toolbar.addWidget(self.policy_label)
@@ -1571,9 +1622,6 @@ class CloudSqlOpsApp(QMainWindow):
         self.loading_label.setStyleSheet("color: #FF9800; font-size: 14px;")
         self.loading_label.setVisible(False)
         self.editor_toolbar.addWidget(self.loading_label)
-        self.elapsed_label = QLabel("00:00:00")
-        self.elapsed_label.setFont(QFont("Monaco", 10))
-        self.editor_toolbar.addWidget(self.elapsed_label)
         self.metadata_label = QLabel("Cargando objetos...")
         self.metadata_label.setVisible(False)
         self.editor_toolbar.addWidget(self.metadata_label)
@@ -1868,6 +1916,10 @@ class CloudSqlOpsApp(QMainWindow):
         sizes[0] = target
         sizes[2] = max(1, sizes[2] - delta)
         self.workspace_splitter.setSizes(sizes)
+
+    def toggle_history_from_elapsed(self):
+        """El contador de tiempo actúa como toggle del panel de ejecuciones."""
+        self.history_toggle.setChecked(not self.history_toggle.isChecked())
 
     def set_history_visible(self, visible):
         sizes = self.workspace_splitter.sizes()
@@ -2948,7 +3000,10 @@ class CloudSqlOpsApp(QMainWindow):
         self.connection_btn.setEnabled(False)
         self.count_btn.setEnabled(False)
         self.start_loading_animation()
-        self.elapsed_label.setText("00:00:00")
+        self.elapsed_label.set_elapsed(0, 0, 0)
+        self._elapsed_color_index = 0
+        self._elapsed_last_second = -1
+        self._set_elapsed_frame(self.ELAPSED_FRAME_COLORS[0])
         self.elapsed_timer.start()
         if context["operation"] == "count":
             notice = "Calculando total..."
@@ -3188,8 +3243,9 @@ class CloudSqlOpsApp(QMainWindow):
                 self.refresh_disk_page()
             self.update_disk_controls()
             self.stop_loading_animation()
-            self.update_elapsed_time()
             self.elapsed_timer.stop()
+            self.update_elapsed_time()
+            self._set_elapsed_frame("#9e9e9e")
             if getattr(self, "_close_after_query", False):
                 QTimer.singleShot(0, self.close)
 
@@ -3394,11 +3450,25 @@ class CloudSqlOpsApp(QMainWindow):
         """Ocultar indicador de carga"""
         self.loading_label.setVisible(False)
 
+    # Colores del marco del tiempo de ejecución mientras hay una consulta en curso.
+    ELAPSED_FRAME_COLORS = ("#0078d4", "#0097a7", "#2e7d32", "#ef6c00")
+
+    def _set_elapsed_frame(self, color):
+        """Pinta el rectángulo que enmarca el tiempo de ejecución."""
+        self.elapsed_label.setStyleSheet(
+            f"QLabel {{ border: 2px solid {color}; border-radius: 4px; "
+            f"padding: 2px 6px; background: #ffffff; color: #212121; }}"
+        )
+
     def update_elapsed_time(self):
-        seconds = int(time.monotonic() - self._query_started)
-        hours, rest = divmod(seconds, 3600)
+        total = int(time.monotonic() - self._query_started)
+        hours, rest = divmod(total, 3600)
         minutes, seconds = divmod(rest, 60)
-        self.elapsed_label.setText(f"{hours:02d}:{minutes:02d}:{seconds:02d}")
+        self.elapsed_label.set_elapsed(hours, minutes, seconds)
+        if self.elapsed_timer.isActive() and total != self._elapsed_last_second:
+            self._elapsed_last_second = total
+            self._elapsed_color_index = (self._elapsed_color_index + 1) % len(self.ELAPSED_FRAME_COLORS)
+            self._set_elapsed_frame(self.ELAPSED_FRAME_COLORS[self._elapsed_color_index])
     
     def copy_results(self):
         """Copy results"""
