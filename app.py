@@ -1229,6 +1229,10 @@ class CloudSqlOpsApp(QMainWindow):
         self._stages_total_start = None
         self._stages_total_end = None
         self._stage_outcome = None
+        self._projects_width = PROJECTS_BASE_WIDTH
+        self._database_width = 220
+        self._editor_maximized = False
+        self._maximized_memory = {}
         self.elapsed_timer = QTimer(self)
         self.elapsed_timer.setInterval(200)
         self.elapsed_timer.timeout.connect(self.update_elapsed_time)
@@ -1461,7 +1465,15 @@ class CloudSqlOpsApp(QMainWindow):
         left_layout = QVBoxLayout(left_panel)
         left_layout.setContentsMargins(5, 5, 5, 5)
         
-        left_layout.addWidget(QLabel("📁 PROYECTOS"))
+        projects_heading = QHBoxLayout()
+        projects_heading.setContentsMargins(0, 0, 0, 0)
+        projects_heading.addWidget(QLabel("📁 PROYECTOS"), 1)
+        self.hide_projects_btn = QToolButton()
+        self.hide_projects_btn.setText("«")
+        self.hide_projects_btn.setToolTip("Ocultar panel de proyectos (S1)")
+        self.hide_projects_btn.clicked.connect(lambda: self.set_projects_visible(False))
+        projects_heading.addWidget(self.hide_projects_btn)
+        left_layout.addLayout(projects_heading)
         self.project_filter = QLineEdit()
         self.project_filter.setPlaceholderText("🔍 Buscar en proyectos...")
         self.project_filter.setClearButtonEnabled(True)
@@ -1523,7 +1535,15 @@ class CloudSqlOpsApp(QMainWindow):
         middle_layout.addWidget(self.connection_info_label)
         
         # Database tree
-        middle_layout.addWidget(QLabel("📊 BASE DE DATOS"))
+        database_heading = QHBoxLayout()
+        database_heading.setContentsMargins(0, 0, 0, 0)
+        database_heading.addWidget(QLabel("📊 BASE DE DATOS"), 1)
+        self.hide_database_btn = QToolButton()
+        self.hide_database_btn.setText("«")
+        self.hide_database_btn.setToolTip("Ocultar panel de base de datos (S2)")
+        self.hide_database_btn.clicked.connect(lambda: self.set_database_visible(False))
+        database_heading.addWidget(self.hide_database_btn)
+        middle_layout.addLayout(database_heading)
         self.db_filter_input = QLineEdit()
         self.db_filter_input.setPlaceholderText("🔍 Filtrar lo ya cargado...")
         self.db_filter_input.setClearButtonEnabled(True)
@@ -1594,6 +1614,28 @@ class CloudSqlOpsApp(QMainWindow):
         self.history_toggle.setChecked(True)
         self.history_toggle.toggled.connect(self.set_history_visible)
         self.add_toolbar_menu(self.editor_toolbar, "Más", editor_menu)
+        self.editor_toolbar.addSeparator()
+        self.panel_s1_toggle = QToolButton()
+        self.panel_s1_toggle.setText("S1")
+        self.panel_s1_toggle.setCheckable(True)
+        self.panel_s1_toggle.setChecked(True)
+        self.panel_s1_toggle.setToolTip("Mostrar / ocultar panel de proyectos (S1)")
+        self.panel_s1_toggle.toggled.connect(self.set_projects_visible)
+        self.editor_toolbar.addWidget(self.panel_s1_toggle)
+        self.panel_s2_toggle = QToolButton()
+        self.panel_s2_toggle.setText("S2")
+        self.panel_s2_toggle.setCheckable(True)
+        self.panel_s2_toggle.setChecked(True)
+        self.panel_s2_toggle.setToolTip("Mostrar / ocultar panel de base de datos (S2)")
+        self.panel_s2_toggle.toggled.connect(self.set_database_visible)
+        self.editor_toolbar.addWidget(self.panel_s2_toggle)
+        self.editor_maximize_btn = QToolButton()
+        self.editor_maximize_btn.setText("⛶")
+        self.editor_maximize_btn.setCheckable(True)
+        self.editor_maximize_btn.setChecked(False)
+        self.editor_maximize_btn.setToolTip("Maximizar editor: oculta S1, S2 y S9 (clic de nuevo para restaurar)")
+        self.editor_maximize_btn.toggled.connect(self.set_editor_maximized)
+        self.editor_toolbar.addWidget(self.editor_maximize_btn)
         self.protected_warning_button = QToolButton()
         self.protected_warning_button.setIcon(
             self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxWarning))
@@ -1887,6 +1929,9 @@ class CloudSqlOpsApp(QMainWindow):
         self.database_tree.message.connect(self.log_message)
         
         # Add panels to splitter
+        self._projects_panel = left_panel
+        self._database_panel = middle_panel
+        self._editor_panel = right_panel
         splitter.addWidget(left_panel)
         splitter.addWidget(middle_panel)
         splitter.addWidget(right_panel)
@@ -1961,6 +2006,79 @@ class CloudSqlOpsApp(QMainWindow):
         self.history_show_button.toggled.connect(self.history_toggle.setChecked)
         layout.addWidget(self.history_show_button, 0, Qt.AlignmentFlag.AlignTop)
         return container
+
+    def _sync_panel_toggles(self):
+        """Reflejar qué paneles están visibles en los botones de S3."""
+        for toggle, panel in ((self.panel_s1_toggle, self._projects_panel),
+                              (self.panel_s2_toggle, self._database_panel)):
+            toggle.blockSignals(True)
+            toggle.setChecked(not panel.isHidden())
+            toggle.setEnabled(not self._editor_maximized)
+            toggle.blockSignals(False)
+        self.editor_maximize_btn.blockSignals(True)
+        self.editor_maximize_btn.setChecked(self._editor_maximized)
+        self.editor_maximize_btn.blockSignals(False)
+
+    def _set_splitter_panel_visible(self, panel, index, visible, width_attr, default_width):
+        """Ocultar o reponer un panel del divisor guardando su ancho."""
+        if panel.isHidden() == (not visible):
+            self._sync_panel_toggles()
+            return
+        if visible:
+            panel.show()
+            width = max(120, int(getattr(self, width_attr) or default_width))
+            sizes = self.workspace_splitter.sizes()
+            sizes[index] = width
+            sizes[2] = max(1, sizes[2] - width)
+            self.workspace_splitter.setSizes(sizes)
+        else:
+            sizes = self.workspace_splitter.sizes()
+            if len(sizes) > index and sizes[index] > 0:
+                setattr(self, width_attr, sizes[index])
+            panel.hide()
+        self._sync_panel_toggles()
+
+    def set_projects_visible(self, visible):
+        """Mostrar / ocultar el panel de proyectos (S1)."""
+        self._set_splitter_panel_visible(
+            self._projects_panel, 0, bool(visible),
+            "_projects_width", PROJECTS_BASE_WIDTH)
+
+    def set_database_visible(self, visible):
+        """Mostrar / ocultar el panel de base de datos (S2)."""
+        self._set_splitter_panel_visible(
+            self._database_panel, 1, bool(visible),
+            "_database_width", 220)
+
+    def set_editor_maximized(self, maximized):
+        """Maximizar el editor: oculta S1, S2 y S9; restaura al salir."""
+        maximized = bool(maximized)
+        if maximized == self._editor_maximized:
+            self._sync_panel_toggles()
+            return
+        self._editor_maximized = maximized
+        if maximized:
+            self._maximized_memory = {
+                "projects": not self._projects_panel.isHidden(),
+                "database": not self._database_panel.isHidden(),
+                "history": self.history_toggle.isChecked(),
+            }
+            self.set_projects_visible(False)
+            self.set_database_visible(False)
+            if self.history_toggle.isChecked():
+                self.history_toggle.setChecked(False)
+            else:
+                self.set_history_visible(False)
+        else:
+            memory = self._maximized_memory or {}
+            if memory.get("projects", True):
+                self.set_projects_visible(True)
+            if memory.get("database", True):
+                self.set_database_visible(True)
+            if memory.get("history", True) != self.history_toggle.isChecked():
+                self.history_toggle.setChecked(memory.get("history", True))
+        self._maximized_memory = {} if not maximized else self._maximized_memory
+        self._sync_panel_toggles()
 
     def set_projects_wide(self, wide):
         """Expandir 30% la sección de proyectos o volver a su ancho original."""
@@ -3649,6 +3767,9 @@ class CloudSqlOpsApp(QMainWindow):
                 self._dirty_files.remove(str(path))
             item = self.projects_tree.find_file_item(str(path))
             if item is not None:
+                if self._editor_maximized:
+                    self.set_editor_maximized(False)
+                self.set_projects_visible(True)
                 parent = item.parent()
                 if parent is not None:
                     self.projects_tree.expandItem(parent)

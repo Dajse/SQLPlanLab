@@ -38,7 +38,9 @@ cronómetro de `S3` también lo muestra/oculta al hacer clic.
 
 ## S1 — Panel PROYECTOS
 
-- Título `📁 PROYECTOS`, filtro `🔍 Buscar en proyectos...`.
+- Título `📁 PROYECTOS` + botón `«` (oculta `S1`; se repone con el
+  botón `S1` de `S3`).
+- Filtro `🔍 Buscar en proyectos...`.
 - Herramientas: `⤢` expandir todo, `⤡` contraer todo, `⇔` ancho +30%.
 - Árbol de proyectos (`projects_tree`): carpetas y archivos `.sql`.
   Doble clic abre el archivo en `S5`; clic derecho abre el menú
@@ -49,7 +51,8 @@ cronómetro de `S3` también lo muestra/oculta al hacer clic.
 
 - Botón `⚙️ Cambiar Conexión` y etiqueta de conexión (clicable: abre el
   detalle copiable; cambia de color según ambiente PROD/CERT/DEV).
-- Título `📊 BASE DE DATOS`, filtro `🔍 Filtrar lo ya cargado...`
+- Título `📊 BASE DE DATOS` + botón `«` (oculta `S2`; se repone
+  con el botón `S2` de `S3`), filtro `🔍 Filtrar lo ya cargado...`
   (solo filtra la caché local), combos de orden (`Nombre A-Z`,
   `Esquema · nombre`) y agrupación (`Por tipo`, `Por esquema`).
 - Árbol de objetos (`database_tree`) con aviso `Cargando objetos...`.
@@ -60,9 +63,12 @@ De izquierda a derecha: `▶ RUN` (ejecuta la selección o todo),
 `📋 PLAN` con menú (estimado sin ejecutar / real con estadísticas),
 `Cancelar`, separador, `Format`, `Buscar`, `Analizar`, menú `Más`
 (`Cargar a disco...`, `Abrir captura de disco...`, `Validate`,
-`Clear Query`, `Mostrar ejecuciones`), aviso `⚠️` (autorizar modo
-protegido, oculto por defecto), `🛡️/🔓` modo protegido, cronómetro
-(clic = mostrar/ocultar `S9`), política de límites, `⏳` carga.
+`Clear Query`, `Mostrar ejecuciones`), separador, botones `S1` `S2`
+(muestran/ocultan esas secciones) y `⛶` (maximiza el editor:
+oculta `S1`, `S2` y `S9`, y al salir restaura lo que había),
+aviso `⚠️` (autorizar modo protegido, oculto por defecto),
+`🛡️/🔓` modo protegido, cronómetro (clic = mostrar/ocultar `S9`),
+política de límites, `⏳` carga.
 
 ## S4 — Buscar/Reemplazar del editor (oculto)
 
