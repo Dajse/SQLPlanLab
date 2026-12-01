@@ -328,12 +328,23 @@ def build_connection_string(server: str, database: str, token) -> tuple:
 # autenticación) se propaga de inmediato sin reintentar.
 TRANSIENT_CONNECT_STATES = frozenset({"HYT00", "HYT01", "08001", "08S01"})
 
+# Códigos nativos de Azure SQL que piden reintentar (van con SQLSTATE HY000):
+# 40613 base no disponible, 40197 servicio ocupado, 40501 throttling.
+TRANSIENT_NATIVE_CODES = frozenset({40613, 40197, 40501})
+
 
 def is_transient_connect_error(exc: Exception) -> bool:
     """True si el error ODBC es un fallo transitorio de login/conexión."""
     args = getattr(exc, "args", ())
     state = args[0] if args else ""
-    return isinstance(state, str) and state.strip().upper() in TRANSIENT_CONNECT_STATES
+    if isinstance(state, str) and state.strip().upper() in TRANSIENT_CONNECT_STATES:
+        return True
+    for part in args[1:]:
+        if isinstance(part, str):
+            codes = re.findall(r"\((\d{4,5})\)", part)
+            if any(int(code) in TRANSIENT_NATIVE_CODES for code in codes):
+                return True
+    return False
 
 
 def _open_connection(conn_str: str, attrs: dict, attempts: int,

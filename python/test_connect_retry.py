@@ -27,6 +27,22 @@ def _auth_failed():
                                  "Login failed for user (0) (SQLDriverConnect)")
 
 
+def _db_unavailable():
+    return pyodbc.Error(
+        "HY000",
+        "[HY000] [Microsoft][ODBC Driver 18 for SQL Server][SQL Server]"
+        "Database 'djserver-01' on server 'dj-server01.database.windows.net' "
+        "is not currently available. Please retry the connection later. "
+        "(40613) (SQLDriverConnect)")
+
+
+def _invalid_object():
+    return pyodbc.Error(
+        "HY000",
+        "[HY000] [Microsoft][ODBC Driver 18 for SQL Server][SQL Server]"
+        "Invalid object name 'dbo.NoExiste'. (208) (SQLExecDirectW)")
+
+
 class ConnectRetryTests(unittest.TestCase):
     def _connect(self, *args, **kwargs):
         return sql_executor.create_connection("srv.database.windows.net", "db",
@@ -58,6 +74,25 @@ class ConnectRetryTests(unittest.TestCase):
             with self.assertRaises(pyodbc.Error):
                 self._connect()
         self.assertEqual(connect.call_count, 3)
+
+    def test_azure_db_unavailable_retries_and_succeeds(self):
+        fake_conn = mock.Mock()
+        with mock.patch.object(sql_executor.pyodbc, "connect",
+                               side_effect=[_db_unavailable(), fake_conn]) as connect, \
+             mock.patch.object(sql_executor.time, "sleep") as sleep:
+            conn = self._connect()
+        self.assertIs(conn, fake_conn)
+        self.assertEqual(connect.call_count, 2)
+        self.assertEqual(sleep.call_count, 1)
+
+    def test_other_hy000_does_not_retry(self):
+        with mock.patch.object(sql_executor.pyodbc, "connect",
+                               side_effect=_invalid_object()) as connect, \
+             mock.patch.object(sql_executor.time, "sleep") as sleep:
+            with self.assertRaises(pyodbc.Error):
+                self._connect()
+        self.assertEqual(connect.call_count, 1)
+        self.assertEqual(sleep.call_count, 0)
 
 
 if __name__ == "__main__":
