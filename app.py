@@ -546,6 +546,10 @@ def clean_entry_name(name):
     return text
 
 
+PROJECTS_BASE_WIDTH = 216  # 180 + 20%: sección de proyectos más ancha por defecto
+PROJECTS_WIDE_FACTOR = 1.3  # el botón ⇔ Ancho expande 30% y vuelve al base
+
+
 def reveal_in_file_manager(path):
     """Mostrar un archivo en el administrador del sistema. Retorna True si se lanzó."""
     if not path or not os.path.isfile(path):
@@ -565,6 +569,20 @@ def safe_child_path(base_dir, name):
     if path != base and not path.startswith(base + os.sep):
         raise ValueError("Ruta fuera del área de proyectos.")
     return path
+
+
+def project_display_path(path, projects_dir):
+    """Ruta corta para mostrar: relativa a proyectos, ~/... bajo home, absoluta si no."""
+    target = os.path.abspath(path or "")
+    base = os.path.abspath(projects_dir or "")
+    if base and (target == base or target.startswith(base + os.sep)):
+        return os.path.relpath(target, base)
+    home = os.path.abspath(os.path.expanduser("~"))
+    if target == home:
+        return "~"
+    if target.startswith(home + os.sep):
+        return "~" + target[len(home):]
+    return target
 
 
 class ProjectTreeWidget(QTreeWidget):
@@ -685,6 +703,45 @@ class ProjectTreeWidget(QTreeWidget):
         child = self._insert_file_item(project_item, name, file_path)
         self.setCurrentItem(child)
         return file_path, True
+
+    def rename_item(self, item, new_name):
+        """Rename a file or project on disk and in the tree.
+
+        Returns (kind, old_path, new_path). Project renames refresh the
+        stored paths of every child file.
+        """
+        data = item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
+        if not data or len(data) != 2:
+            raise ValueError("Elemento desconocido.")
+        kind, old_path = data
+        if kind not in ("file", "project"):
+            raise ValueError("Elemento desconocido.")
+        old_abs = os.path.abspath(old_path)
+        if not self._is_inside_projects(old_abs) or old_abs == os.path.abspath(self.projects_dir):
+            raise ValueError("Ruta fuera del área de proyectos.")
+        name = clean_entry_name(new_name)
+        if kind == "file" and not name.endswith(".sql"):
+            name += ".sql"
+        parent_dir = os.path.dirname(old_abs)
+        new_abs = os.path.abspath(os.path.join(parent_dir, name))
+        if not new_abs.startswith(os.path.abspath(self.projects_dir) + os.sep):
+            raise ValueError("Ruta fuera del área de proyectos.")
+        if os.path.lexists(new_abs):
+            raise ValueError("Ya existe un elemento con ese nombre.")
+        os.rename(old_abs, new_abs)
+        prefix = "📄 " if kind == "file" else "📁 "
+        item.setText(0, prefix + name)
+        item.setData(0, Qt.ItemDataRole.UserRole, (kind, new_abs))
+        if kind == "project":
+            for row in range(item.childCount()):
+                child = item.child(row)
+                child_data = child.data(0, Qt.ItemDataRole.UserRole)
+                if child_data and len(child_data) == 2:
+                    child_old = os.path.abspath(child_data[1])
+                    child_new = new_abs + child_old[len(old_abs):]
+                    child.setData(0, Qt.ItemDataRole.UserRole, (child_data[0], child_new))
+        self.setCurrentItem(item)
+        return kind, old_abs, new_abs
 
     def delete_item(self, item):
         """Delete a file or project from disk and tree. Returns (kind, path)."""
@@ -1177,11 +1234,30 @@ class CloudSqlOpsApp(QMainWindow):
         self.project_filter.setClearButtonEnabled(True)
         self.project_filter.setToolTip("Filtra carpetas y archivos por nombre")
         left_layout.addWidget(self.project_filter)
+        tree_tools = QHBoxLayout()
+        tree_tools.setContentsMargins(0, 0, 0, 0)
+        self.expand_all_btn = QPushButton("⤢")
+        self.expand_all_btn.setToolTip("Expandir todo")
+        self.expand_all_btn.setFixedWidth(44)
+        tree_tools.addWidget(self.expand_all_btn)
+        self.collapse_all_btn = QPushButton("⤡")
+        self.collapse_all_btn.setToolTip("Contraer todo")
+        self.collapse_all_btn.setFixedWidth(44)
+        tree_tools.addWidget(self.collapse_all_btn)
+        self.projects_wide_btn = QPushButton("⇔")
+        self.projects_wide_btn.setCheckable(True)
+        self.projects_wide_btn.setToolTip("Ancho +30% (clic de nuevo para volver)")
+        self.projects_wide_btn.setFixedWidth(44)
+        tree_tools.addWidget(self.projects_wide_btn)
+        left_layout.addLayout(tree_tools)
         self.projects_tree = ProjectTreeWidget()
         self.projects_tree.itemDoubleClicked.connect(self.on_project_item_selected)
         self.projects_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.projects_tree.customContextMenuRequested.connect(self.show_project_context_menu)
         self.project_filter.textChanged.connect(self.projects_tree.apply_filter)
+        self.expand_all_btn.clicked.connect(lambda: self.projects_tree.expandAll())
+        self.collapse_all_btn.clicked.connect(lambda: self.projects_tree.collapseAll())
+        self.projects_wide_btn.toggled.connect(self.set_projects_wide)
         left_layout.addWidget(self.projects_tree)
         
         # Crear carpeta button
@@ -1558,7 +1634,7 @@ class CloudSqlOpsApp(QMainWindow):
         splitter.setCollapsible(2, False)
         splitter.setCollapsible(3, True)
         splitter.setStretchFactor(2, 1)
-        splitter.setSizes([180, 220, 1050, 300])
+        splitter.setSizes([PROJECTS_BASE_WIDTH, 220, 1050, 300])
         self.workspace_splitter = splitter
         self._history_panel_width = 300
         splitter.splitterMoved.connect(self.sync_history_visibility)
@@ -1573,6 +1649,17 @@ class CloudSqlOpsApp(QMainWindow):
         self.history_show_button.toggled.connect(self.history_toggle.setChecked)
         layout.addWidget(self.history_show_button, 0, Qt.AlignmentFlag.AlignTop)
         return container
+
+    def set_projects_wide(self, wide):
+        """Expandir 30% la sección de proyectos o volver a su ancho original."""
+        sizes = self.workspace_splitter.sizes()
+        if len(sizes) < 3:
+            return
+        target = round(PROJECTS_BASE_WIDTH * PROJECTS_WIDE_FACTOR) if wide else PROJECTS_BASE_WIDTH
+        delta = target - sizes[0]
+        sizes[0] = target
+        sizes[2] = max(1, sizes[2] - delta)
+        self.workspace_splitter.setSizes(sizes)
 
     def set_history_visible(self, visible):
         sizes = self.workspace_splitter.sizes()
@@ -1806,24 +1893,37 @@ class CloudSqlOpsApp(QMainWindow):
         dialog.show()
 
     def show_project_context_menu(self, position):
-        """Menú contextual real del árbol de proyectos (clic derecho)."""
+        """Menú contextual del árbol de proyectos (clic derecho)."""
         item = self.projects_tree.itemAt(position)
         menu = QMenu(self)
         if item is None:
             menu.addAction("➕ Nueva carpeta", self.create_new_project)
+            menu.addAction("↕ Expandir todo", self.projects_tree.expandAll)
+            menu.addAction("↕ Contraer todo", self.projects_tree.collapseAll)
+            menu.addSeparator()
             menu.addAction("🔃 Actualizar", self.projects_tree.load_projects)
         else:
             data = item.data(0, Qt.ItemDataRole.UserRole) or (None, None)
             if data[0] == "project":
+                menu.addSection("Carpeta")
                 menu.addAction("📄 Nuevo archivo SQL",
                                lambda: self.create_new_sql_file(item))
+                menu.addAction("✏️ Renombrar carpeta",
+                               lambda: self.rename_project_item(item))
+                menu.addAction("🔍 Mostrar en Finder",
+                               lambda: self.open_in_finder(item))
+                menu.addSeparator()
                 menu.addAction("🗑️ Eliminar carpeta",
                                lambda: self.delete_project_item(item))
             elif data[0] == "file":
+                menu.addSection("Archivo")
                 menu.addAction("📂 Abrir",
                                lambda: self.on_project_item_selected(item, 0))
+                menu.addAction("✏️ Renombrar archivo",
+                               lambda: self.rename_project_item(item))
                 menu.addAction("🔍 Mostrar en Finder",
                                lambda: self.open_in_finder(item))
+                menu.addSeparator()
                 menu.addAction("🗑️ Eliminar archivo",
                                lambda: self.delete_project_item(item))
             else:
@@ -1863,9 +1963,9 @@ class CloudSqlOpsApp(QMainWindow):
             self.log_message(f"❌ No se pudo crear la carpeta: {error}")
             return
         if created:
-            self.log_message(f"📁 Carpeta creada: {path}")
+            self.log_message(f"📁 Carpeta creada: {self.project_display_path(path)}")
         else:
-            self.log_message(f"📁 La carpeta ya existía: {path}")
+            self.log_message(f"📁 La carpeta ya existía: {self.project_display_path(path)}")
 
     def create_new_sql_file(self, item=None):
         """Crear nuevo archivo SQL en el proyecto dado o seleccionado."""
@@ -1892,33 +1992,42 @@ class CloudSqlOpsApp(QMainWindow):
             self.log_message(f"❌ No se pudo crear el archivo: {error}")
             return
         if created:
-            self.log_message(f"✅ Archivo SQL creado: {path}")
+            self.log_message(f"✅ Archivo SQL creado: {self.project_display_path(path)}")
         else:
-            self.log_message(f"📄 El archivo ya existía (no se sobrescribió): {path}")
+            self.log_message(f"📄 El archivo ya existía (no se sobrescribió): "
+                             f"{self.project_display_path(path)}")
 
     def open_in_finder(self, item):
-        """Revelar el archivo del proyecto en Finder (o su carpeta)."""
+        """Revelar el archivo o carpeta del proyecto en Finder."""
         data = item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
         if not isinstance(data, (tuple, list)) or len(data) != 2:
-            self.log_message("❌ Selecciona un archivo SQL para mostrar en Finder.")
+            self.log_message("❌ Selecciona un archivo o carpeta para mostrar en Finder.")
             return
         kind, path = data
-        if kind != "file" or not path:
-            self.log_message("❌ Selecciona un archivo SQL para mostrar en Finder.")
+        if kind not in ("file", "project") or not path:
+            self.log_message("❌ Selecciona un archivo o carpeta para mostrar en Finder.")
+            return
+        shown = self.project_display_path(path)
+        if kind == "project":
+            if os.path.isdir(path) and QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
+                self.log_message(f"🔍 Carpeta mostrada en Finder: {shown}")
+            else:
+                self.log_message(f"❌ No se pudo mostrar en Finder: {shown}")
             return
         if reveal_in_file_manager(path):
-            self.log_message(f"🔍 Mostrado en Finder: {path}")
+            self.log_message(f"🔍 Mostrado en Finder: {shown}")
         else:
-            self.log_message(f"❌ No se pudo mostrar en Finder: {path}")
+            self.log_message(f"❌ No se pudo mostrar en Finder: {shown}")
 
     def delete_project_item(self, item):
         """Eliminar carpeta o archivo con confirmación."""
         data = item.data(0, Qt.ItemDataRole.UserRole) or (None, None)
         kind, path = data
         label = "la carpeta y todo su contenido" if kind == "project" else "el archivo"
+        shown = self.project_display_path(path)
         answer = QMessageBox.question(
             self, "Eliminar",
-            f"¿Eliminar {label}?\n{path}\nEsta acción no se puede deshacer.",
+            f"¿Eliminar {label}?\n{shown}\nEsta acción no se puede deshacer.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No)
         if answer != QMessageBox.StandardButton.Yes:
@@ -1930,7 +2039,61 @@ class CloudSqlOpsApp(QMainWindow):
             return
         if deleted_path == getattr(self, "current_file", None):
             self.current_file = None
-        self.log_message(f"🗑️ Eliminado: {deleted_path}")
+        self.log_message(f"🗑️ Eliminado: {self.project_display_path(deleted_path)}")
+
+    def project_display_path(self, path):
+        """Ruta corta del archivo: relativa a proyectos, sin el home."""
+        projects_dir = getattr(self.projects_tree, "projects_dir", "")
+        return project_display_path(path, projects_dir)
+
+    def rename_project_item(self, item=None):
+        """Renombrar archivo o carpeta del árbol con validación."""
+        selected = self.projects_tree.selectedItems()
+        target = item if item is not None else (selected[0] if selected else None)
+        if target is None:
+            self.log_message("❌ Selecciona un archivo o carpeta para renombrar")
+            return
+        data = target.data(0, Qt.ItemDataRole.UserRole) or (None, None)
+        if not data or data[0] not in ("file", "project"):
+            self.log_message("❌ Selecciona un archivo o carpeta para renombrar")
+            return
+        current = target.text(0)
+        current = current[2:] if current[:2] in ("📄 ", "📁 ") else current
+        name, ok = QInputDialog.getText(self, "Renombrar",
+                                        "Nuevo nombre:", text=current)
+        if not ok:
+            return
+        try:
+            kind, old_path, new_path = self.projects_tree.rename_item(target, name)
+        except (ValueError, OSError) as error:
+            self.log_message(f"❌ No se pudo renombrar: {error}")
+            return
+        self._sync_open_path_after_rename(old_path, new_path)
+        self.log_message(f"✏️ Renombrado ({kind}): "
+                         f"{self.project_display_path(old_path)} → "
+                         f"{self.project_display_path(new_path)}")
+
+    def _sync_open_path_after_rename(self, old_path, new_path):
+        """Actualiza el archivo abierto y pendientes si vivían en la ruta renombrada."""
+        updated = False
+        current = getattr(self, "current_file", None)
+        if current:
+            if current == old_path:
+                self.current_file = new_path
+                updated = True
+            elif current.startswith(old_path + os.sep):
+                self.current_file = new_path + current[len(old_path):]
+                updated = True
+        if updated and hasattr(self, "_dirty_files"):
+            fixed = []
+            for pending in self._dirty_files:
+                if pending == old_path:
+                    fixed.append(new_path)
+                elif pending.startswith(old_path + os.sep):
+                    fixed.append(new_path + pending[len(old_path):])
+                else:
+                    fixed.append(pending)
+            self._dirty_files = fixed
 
     def update_run_scope(self):
         selected = self.query_editor.textCursor().hasSelection()

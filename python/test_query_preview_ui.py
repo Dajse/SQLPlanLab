@@ -344,6 +344,58 @@ class QueryUITests(unittest.TestCase):
         self.assertIn("SELECT independiente", tooltip)
         self.assertIn("SELECT independiente", self.window.results_notice.text())
 
+    def test_expand_collapse_buttons_call_tree(self):
+        self.assertEqual(self.window.expand_all_btn.toolTip(), "Expandir todo")
+        self.assertEqual(self.window.collapse_all_btn.toolTip(), "Contraer todo")
+        with patch.object(self.window.projects_tree, "expandAll") as expand, \
+             patch.object(self.window.projects_tree, "collapseAll") as collapse:
+            self.window.expand_all_btn.click()
+            self.window.collapse_all_btn.click()
+        expand.assert_called_once_with()
+        collapse.assert_called_once_with()
+
+    def test_projects_panel_width_and_wide_toggle(self):
+        self.assertEqual(app_module.PROJECTS_BASE_WIDTH, 216)
+        self.assertEqual(round(216 * app_module.PROJECTS_WIDE_FACTOR), 281)
+        self.window.workspace_splitter.setSizes([216, 220, 1050, 300])
+        with patch.object(self.window.workspace_splitter, "setSizes") as set_sizes:
+            self.window.set_projects_wide(True)
+        self.assertEqual(set_sizes.call_args.args[0][0], 281)
+        with patch.object(self.window.workspace_splitter, "setSizes") as set_sizes:
+            self.window.set_projects_wide(False)
+        self.assertEqual(set_sizes.call_args.args[0][0], 216)
+        self.assertFalse(self.window.projects_wide_btn.isChecked())
+        self.window.projects_wide_btn.click()
+        self.assertTrue(self.window.projects_wide_btn.isChecked())
+
+    def test_rename_file_updates_open_file(self):
+        from app import ProjectTreeWidget
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            (base / "proj").mkdir()
+            (base / "proj" / "a.sql").write_text("SELECT 1", encoding="utf-8")
+            old_tree = self.window.projects_tree
+            self.window.projects_tree = ProjectTreeWidget(projects_dir=root)
+            try:
+                proj_item = self.window.projects_tree._insert_project_item(
+                    "proj", str(base / "proj"))
+                child = self.window.projects_tree._insert_file_item(
+                    proj_item, "a.sql", str(base / "proj" / "a.sql"))
+                self.window.current_file = str(base / "proj" / "a.sql")
+                self.window._dirty_files = [self.window.current_file]
+                with patch.object(app_module.QInputDialog, "getText",
+                                  return_value=("b", True)):
+                    self.window.rename_project_item(child)
+                self.assertEqual(self.window.current_file, str(base / "proj" / "b.sql"))
+                self.assertEqual(self.window._dirty_files, [str(base / "proj" / "b.sql")])
+                self.assertTrue(os.path.isfile(base / "proj" / "b.sql"))
+                log = self.window.messages_log.toPlainText()
+                self.assertIn("Renombrado (file)", log)
+                self.assertIn(os.path.join("proj", "a.sql"), log)
+                self.assertNotIn(str(base), log)
+            finally:
+                self.window.projects_tree = old_tree
+
     def test_settings_restore_after_new_window(self):
         from config_manager import ConfigManager
         with tempfile.TemporaryDirectory() as folder:

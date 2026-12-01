@@ -142,7 +142,7 @@ class ProjectFileCreationTests(AppMessagesPanelTests):
             created = os.path.join(base, "P", "nuevo.sql")
             self.assertTrue(os.path.isfile(created))
             self.assertTrue(item_texts(self.window)[-1].endswith(
-                f"Archivo SQL creado: {created}"))
+                f"Archivo SQL creado: {os.path.join('P', 'nuevo.sql')}"))
         finally:
             self.window.projects_tree.projects_dir = real_dir
             import shutil as shutil_module
@@ -294,14 +294,25 @@ class OpenInFinderSlotTests(AppMessagesPanelTests):
             folder = QTreeWidgetItem()
             folder.setData(0, app_module.Qt.ItemDataRole.UserRole, ("project", "/tmp/x"))
             self.window.open_in_finder(folder)
+            self.assertTrue(item_texts(self.window)[-1].endswith(
+                "No se pudo mostrar en Finder: /tmp/x"))
             self.window.open_in_finder(None)
             self.assertTrue(item_texts(self.window)[-1].endswith(
-                "Selecciona un archivo SQL para mostrar en Finder."))
+                "Selecciona un archivo o carpeta para mostrar en Finder."))
             ghost = QTreeWidgetItem()
             ghost.setData(0, app_module.Qt.ItemDataRole.UserRole, ("file", "/no/existe.sql"))
             self.window.open_in_finder(ghost)
             self.assertTrue(item_texts(self.window)[-1].endswith(
                 "No se pudo mostrar en Finder: /no/existe.sql"))
+            with tmp_module.TemporaryDirectory() as folder_ok:
+                real_folder = QTreeWidgetItem()
+                real_folder.setData(0, app_module.Qt.ItemDataRole.UserRole,
+                                    ("project", folder_ok))
+                with patch.object(app_module.QDesktopServices, "openUrl",
+                                  return_value=True):
+                    self.window.open_in_finder(real_folder)
+                self.assertTrue(item_texts(self.window)[-1].endswith(
+                    f"Carpeta mostrada en Finder: {folder_ok}"))
         finally:
             os.remove(path)
 

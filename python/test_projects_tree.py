@@ -10,7 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PyQt6.QtCore import Qt  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QTreeWidgetItem  # noqa: E402
 
-from app import ProjectTreeWidget, clean_entry_name, safe_child_path  # noqa: E402
+from app import (ProjectTreeWidget, clean_entry_name, project_display_path,  # noqa: E402
+                   safe_child_path)
 
 
 def visible_texts(tree):
@@ -137,6 +138,62 @@ class ProjectTreeTests(unittest.TestCase):
         self.assertIs(self.tree.project_item_of(child), project)
         self.assertIs(self.tree.project_item_of(project), project)
         self.assertIsNone(self.tree.project_item_of(None))
+
+    def test_rename_file_updates_disk_and_tree(self):
+        child = self.tree.find_file_item(os.path.join(self.tmp.name, "projA", "uno.sql"))
+        kind, old, new = self.tree.rename_item(child, "  consultas  ")
+        self.assertEqual(kind, "file")
+        self.assertTrue(new.endswith("consultas.sql"))
+        self.assertFalse(os.path.exists(old))
+        self.assertTrue(os.path.isfile(new))
+        self.assertEqual(child.text(0), "📄 consultas.sql")
+        self.assertIsNotNone(self.tree.find_file_item(new))
+        self.assertIsNone(self.tree.find_file_item(old))
+
+    def test_rename_refuses_existing_escape_and_root(self):
+        child = self.tree.find_file_item(os.path.join(self.tmp.name, "projA", "uno.sql"))
+        with self.assertRaises(ValueError):
+            self.tree.rename_item(child, "dos.sql")
+        with self.assertRaises(ValueError):
+            self.tree.rename_item(child, "../evil")
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp.name, "projA", "uno.sql")))
+        project = self.tree.find_project_item(os.path.join(self.tmp.name, "projA"))
+        root = QTreeWidgetItem()
+        root.setData(0, Qt.ItemDataRole.UserRole, ("project", self.tmp.name))
+        with self.assertRaises(ValueError):
+            self.tree.rename_item(root, "otro")
+        with self.assertRaises(ValueError):
+            self.tree.rename_item(QTreeWidgetItem(), "x")
+
+    def test_rename_project_updates_children_paths(self):
+        project = self.tree.find_project_item(os.path.join(self.tmp.name, "projA"))
+        kind, old, new = self.tree.rename_item(project, "projZ")
+        self.assertEqual(kind, "project")
+        self.assertTrue(os.path.isdir(new))
+        self.assertEqual(project.text(0), "📁 projZ")
+        child = project.child(0)
+        data = child.data(0, Qt.ItemDataRole.UserRole)
+        self.assertTrue(data[1].startswith(new + os.sep))
+        self.assertTrue(os.path.isfile(data[1]))
+
+
+class DisplayPathTests(unittest.TestCase):
+    def test_inside_projects_shows_relative(self):
+        base = os.path.join("Users", "alguien", "proyectos")
+        self.assertEqual(
+            project_display_path(os.path.join(base, "P", "q.sql"), base),
+            os.path.join("P", "q.sql"))
+
+    def test_home_outside_shows_tilde(self):
+        home = os.path.expanduser("~")
+        other = os.path.join(home, "otros", "q.sql")
+        shown = project_display_path(other, os.path.join(home, "proyectos"))
+        self.assertTrue(shown.startswith("~" + os.sep))
+        self.assertNotIn(os.path.basename(home), shown.split(os.sep)[1:])
+
+    def test_elsewhere_shows_absolute(self):
+        self.assertEqual(project_display_path("/tmp/q.sql", "/proyectos"),
+                         os.path.abspath("/tmp/q.sql"))
 
 
 if __name__ == "__main__":
