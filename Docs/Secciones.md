@@ -33,13 +33,14 @@ cronómetro de `S3` también lo muestra/oculta al hacer clic.
 - Tres pestañas: `📄 Query Editor` (trabajo diario), `📋 Audit Log`
   (tabla Timestamp/Usuario/Servidor/Base de datos/Query/Estado/
   Duración/Filas), `⚙️ Settings` (límites, timeouts, limpieza de
-  capturas).
+  capturas). A la izquierda de las pestañas, con un espacio, los
+  botones `S1` `S2` `S9` (muestran/ocultan esas secciones).
 - Barra de estado inferior con la conexión activa.
 
 ## S1 — Panel PROYECTOS
 
-- Título `📁 PROYECTOS` + botón `«` (oculta `S1`; se repone con el
-  botón `S1` de `S3`).
+- Título `📁 PROYECTOS` + botón `«` (oculta `S1`; se repone con
+  el botón `S1` junto a la pestaña `Query Editor`).
 - Filtro `🔍 Buscar en proyectos...`.
 - Herramientas: `⤢` expandir todo, `⤡` contraer todo, `⇔` ancho +30%.
 - Árbol de proyectos (`projects_tree`): carpetas y archivos `.sql`.
@@ -52,7 +53,7 @@ cronómetro de `S3` también lo muestra/oculta al hacer clic.
 - Botón `⚙️ Cambiar Conexión` y etiqueta de conexión (clicable: abre el
   detalle copiable; cambia de color según ambiente PROD/CERT/DEV).
 - Título `📊 BASE DE DATOS` + botón `«` (oculta `S2`; se repone
-  con el botón `S2` de `S3`), filtro `🔍 Filtrar lo ya cargado...`
+  con el botón `S2` junto a la pestaña `Query Editor`), filtro `🔍 Filtrar lo ya cargado...`
   (solo filtra la caché local), combos de orden (`Nombre A-Z`,
   `Esquema · nombre`) y agrupación (`Por tipo`, `Por esquema`).
 - Árbol de objetos (`database_tree`) con aviso `Cargando objetos...`.
@@ -63,10 +64,9 @@ De izquierda a derecha: `▶ RUN` (ejecuta la selección o todo),
 `📋 PLAN` con menú (estimado sin ejecutar / real con estadísticas),
 `Cancelar`, separador, `Format`, `Buscar`, `Analizar`, menú `Más`
 (`Cargar a disco...`, `Abrir captura de disco...`, `Validate`,
-`Clear Query`, `Mostrar ejecuciones`), separador, botones `S1` `S2`
-(muestran/ocultan esas secciones) y `⛶` (maximiza el editor:
-oculta `S1`, `S2` y `S9`, y al salir restaura lo que había),
-aviso `⚠️` (autorizar modo protegido, oculto por defecto),
+`Clear Query`, `Mostrar ejecuciones`), separador y `⛶` (maximiza
+el editor: oculta `S1`, `S2` y `S9`, y al salir restaura lo que
+había), aviso `⚠️` (autorizar modo protegido, oculto por defecto),
 `🛡️/🔓` modo protegido, cronómetro (clic = mostrar/ocultar `S9`),
 política de límites, `⏳` carga.
 
@@ -125,8 +125,9 @@ Texto seleccionable.
   `Limpiar`; nunca queda colgada.
 - `MENSAJES SISTEMA` + `Limpiar`: lista de mensajes en orden de
   aparición (`app_messages_list`).
-- `EJECUCIONES` (sin botón: ocultar se hace con `»`, con
-  `Mostrar ejecuciones` del menú `Más` o con el cronómetro de `S3`):
+- `EJECUCIONES` (sin botón: ocultar se hace con `S9` junto a la
+  pestaña `Query Editor`, con `»`, con `Mostrar ejecuciones` del
+  menú `Más` o con el cronómetro de `S3`):
   archivo SQL actual (`history_source`), lista de capturas
   (`execution_list`, doble clic carga la captura), metadato de la
   seleccionada y botón `Actualizar historial`.

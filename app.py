@@ -1255,7 +1255,38 @@ class CloudSqlOpsApp(QMainWindow):
         
         # Tab 1: Query Editor (main workspace)
         self.tabs.addTab(self.create_editor_tab(), "📄 Query Editor")
-        
+
+        # Botones S1/S2/S9 junto a la pestaña Query Editor (esquina superior izquierda)
+        tabs_corner = QWidget()
+        corner_layout = QHBoxLayout(tabs_corner)
+        corner_layout.setContentsMargins(2, 0, 10, 0)
+        corner_layout.setSpacing(3)
+        self.panel_s1_toggle = QToolButton(tabs_corner)
+        self.panel_s1_toggle.setText("S1")
+        self.panel_s1_toggle.setCheckable(True)
+        self.panel_s1_toggle.setChecked(True)
+        self.panel_s1_toggle.setToolTip("Mostrar / ocultar panel de proyectos (S1)")
+        self.panel_s1_toggle.toggled.connect(self.set_projects_visible)
+        corner_layout.addWidget(self.panel_s1_toggle)
+        self.panel_s2_toggle = QToolButton(tabs_corner)
+        self.panel_s2_toggle.setText("S2")
+        self.panel_s2_toggle.setCheckable(True)
+        self.panel_s2_toggle.setChecked(True)
+        self.panel_s2_toggle.setToolTip("Mostrar / ocultar panel de base de datos (S2)")
+        self.panel_s2_toggle.toggled.connect(self.set_database_visible)
+        corner_layout.addWidget(self.panel_s2_toggle)
+        self.panel_s9_toggle = QToolButton(tabs_corner)
+        self.panel_s9_toggle.setText("S9")
+        self.panel_s9_toggle.setCheckable(True)
+        self.panel_s9_toggle.setChecked(True)
+        self.panel_s9_toggle.setToolTip("Mostrar / ocultar panel de ejecuciones (S9)")
+        self.panel_s9_toggle.toggled.connect(
+            lambda checked: self.history_toggle.setChecked(checked))
+        corner_layout.addWidget(self.panel_s9_toggle)
+        self.tabs.setCornerWidget(tabs_corner, Qt.Corner.TopLeftCorner)
+        self.history_toggle.toggled.connect(lambda _checked: self._sync_panel_toggles())
+        self._sync_panel_toggles()
+
         # Tab 2: Audit Log
         self.tabs.addTab(self.create_audit_tab(), "📋 Audit Log")
         
@@ -1615,20 +1646,6 @@ class CloudSqlOpsApp(QMainWindow):
         self.history_toggle.toggled.connect(self.set_history_visible)
         self.add_toolbar_menu(self.editor_toolbar, "Más", editor_menu)
         self.editor_toolbar.addSeparator()
-        self.panel_s1_toggle = QToolButton()
-        self.panel_s1_toggle.setText("S1")
-        self.panel_s1_toggle.setCheckable(True)
-        self.panel_s1_toggle.setChecked(True)
-        self.panel_s1_toggle.setToolTip("Mostrar / ocultar panel de proyectos (S1)")
-        self.panel_s1_toggle.toggled.connect(self.set_projects_visible)
-        self.editor_toolbar.addWidget(self.panel_s1_toggle)
-        self.panel_s2_toggle = QToolButton()
-        self.panel_s2_toggle.setText("S2")
-        self.panel_s2_toggle.setCheckable(True)
-        self.panel_s2_toggle.setChecked(True)
-        self.panel_s2_toggle.setToolTip("Mostrar / ocultar panel de base de datos (S2)")
-        self.panel_s2_toggle.toggled.connect(self.set_database_visible)
-        self.editor_toolbar.addWidget(self.panel_s2_toggle)
         self.editor_maximize_btn = QToolButton()
         self.editor_maximize_btn.setText("⛶")
         self.editor_maximize_btn.setCheckable(True)
@@ -2008,13 +2025,17 @@ class CloudSqlOpsApp(QMainWindow):
         return container
 
     def _sync_panel_toggles(self):
-        """Reflejar qué paneles están visibles en los botones de S3."""
+        """Reflejar qué paneles están visibles en los botones S1/S2/S9."""
         for toggle, panel in ((self.panel_s1_toggle, self._projects_panel),
                               (self.panel_s2_toggle, self._database_panel)):
             toggle.blockSignals(True)
             toggle.setChecked(not panel.isHidden())
             toggle.setEnabled(not self._editor_maximized)
             toggle.blockSignals(False)
+        if getattr(self, "panel_s9_toggle", None) is not None:
+            self.panel_s9_toggle.blockSignals(True)
+            self.panel_s9_toggle.setChecked(self.history_toggle.isChecked())
+            self.panel_s9_toggle.blockSignals(False)
         self.editor_maximize_btn.blockSignals(True)
         self.editor_maximize_btn.setChecked(self._editor_maximized)
         self.editor_maximize_btn.blockSignals(False)

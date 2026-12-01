@@ -12,7 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"HOME": home}):
     app_module = importlib.import_module("app")
 
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QApplication, QToolButton
 
 
 class PanelToggleTests(unittest.TestCase):
@@ -43,6 +44,29 @@ class PanelToggleTests(unittest.TestCase):
 
     def widths(self):
         return self.window.workspace_splitter.sizes()
+
+    def test_toggles_live_beside_query_editor_tab(self):
+        corner = self.window.tabs.cornerWidget(Qt.Corner.TopLeftCorner)
+        self.assertIsNotNone(corner)
+        self.assertEqual(
+            [button.text() for button in corner.findChildren(QToolButton)],
+            ["S1", "S2", "S9"])
+        toolbar_buttons = [button.text()
+                           for button in self.window.editor_toolbar.findChildren(QToolButton)]
+        self.assertNotIn("S1", toolbar_buttons)
+        self.assertNotIn("S2", toolbar_buttons)
+        self.assertIn("⛶", toolbar_buttons)
+
+    def test_s9_toggle_hides_and_restores_history(self):
+        self.window.panel_s9_toggle.click()
+        self.qt_app.processEvents()
+        self.assertTrue(self.window.history_panel.isHidden())
+        self.assertFalse(self.window.history_toggle.isChecked())
+        self.assertFalse(self.window.panel_s9_toggle.isChecked())
+        self.window.panel_s9_toggle.click()
+        self.qt_app.processEvents()
+        self.assertFalse(self.window.history_panel.isHidden())
+        self.assertTrue(self.window.history_toggle.isChecked())
 
     def test_hide_buttons_conceal_s1_and_s2(self):
         self.window.hide_projects_btn.click()
