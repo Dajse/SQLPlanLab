@@ -1704,8 +1704,17 @@ class QuerySessionTab(QWidget):
         self.results_text.setStyleSheet("QTextEdit { border: 1px solid #ccc; }")
         self.result_tabs.addTab(self.results_text, "Messages")
         
-        results_layout.addWidget(self.results_notice)
-        
+        footer_row = QHBoxLayout()
+        footer_row.setContentsMargins(0, 0, 0, 0)
+        footer_row.setSpacing(4)
+        footer_row.addWidget(self.results_notice, 1)
+        self.footer_expand_btn = QToolButton()
+        self.footer_expand_btn.setText("⤢")
+        self.footer_expand_btn.setToolTip("Ampliar pie de resultados (ver detalle completo)")
+        self.footer_expand_btn.clicked.connect(self.show_footer_details)
+        footer_row.addWidget(self.footer_expand_btn)
+        results_layout.addLayout(footer_row)
+
         # ===== RESIZABLE SPLITTER: EDITOR vs RESULTS =====
         vertical_splitter = QSplitter(Qt.Orientation.Vertical)
         vertical_splitter.addWidget(editor_section)
@@ -2192,7 +2201,7 @@ class QuerySessionTab(QWidget):
                 if self.protected_enabled and not self.confirm_protected_script():
                     self.log_message("Run no ejecutado: modo protegido sin autorización. "
                                      "Usa el icono ⚠️ junto a Más para autorizar.")
-                    self.results_notice.setText("Run no ejecutado: modo protegido sin autorización "
+                    self.set_results_footer("error", "Run no ejecutado: modo protegido sin autorización "
                                                 f"({reason}). Detalle en Log.")
                     self._show_protected_warning(reason)
                     return
@@ -2260,7 +2269,7 @@ class QuerySessionTab(QWidget):
         else:
             kind = (f"Plan real + estadísticas de {scope} ({statements} statement(s)); "
                     "la consulta SI se ejecutó.")
-        self.results_notice.setText(kind + self.duration_suffix())
+        self.set_results_footer("success", kind, self._query_context)
         for message in result.get("messages", []):
             self.log_message(message)
         self.result_tabs.setCurrentIndex(3)
@@ -2565,7 +2574,10 @@ class QuerySessionTab(QWidget):
             if state == "running" and (self.query_process is None
                                        or self._query_context.get("operation") != "disk"):
                 state = "interrumpida/incompleta"
-            self.results_notice.setText(
+            page_status = ("running" if state == "running"
+                           else "success" if state == "complete" else "partial")
+            self.set_results_footer(
+                page_status,
                 f"Disco: filas {self._disk_start + 1 if self._disk_end else 0}-{self._disk_end}"
                 f" | guardadas: {self._disk_rows} | {state}"
                 f" | pagina {result['page']}/{result['pages']}"
@@ -2573,15 +2585,16 @@ class QuerySessionTab(QWidget):
                 + (" | Fragmento por limite de 8 MiB; ▶ continua sin omitir filas."
                    if result["page_fragment"] else "")
                 + " | Valores acotados (detalle en Messages)."
-                f" {result['disk']['reason']}" + self.duration_suffix())
+                f" {result['disk']['reason']}", self._disk_context or self._query_context)
             self.update_disk_controls()
             self.refresh_sql_footer()
             if ((CAPTURES_DIRECTORY / "history.sqlite").exists()
                     and (result["disk"]["state"] != "running" or self.query_process is not None)):
                 self.record_capture_state(self._disk_path, result["disk"])
             if result["disk"]["state"] == "running" and self.query_process is None:
-                self.results_notice.setText(self.results_notice.text()
-                                             + " Usa Actualizar para releer el estado guardado.")
+                self.results_notice.setText(self.footer_full_text()
+                                            + " Usa Actualizar para releer el estado guardado.")
+                self.results_notice.setToolTip(self.results_notice.text())
                 if self._disk_state == "complete":
                     QTimer.singleShot(0, self.refresh_disk_page)
             if self._disk_pending_reason and not interrupted:
@@ -2661,6 +2674,82 @@ class QuerySessionTab(QWidget):
         if duration is None:
             return ""
         return f" | Tiempo: {self.format_duration(duration)}"
+
+    FOOTER_STATUS = {
+        "success": ("✅", "Completada"),
+        "partial": ("⚠️", "Parcial"),
+        "error": ("❌", "Error"),
+        "timeout": ("⏱️", "Timeout"),
+        "cancelled": ("⛔", "Cancelada"),
+        "running": ("⏳", "Ejecutando"),
+        "info": ("ℹ️", "Listo"),
+    }
+
+    def _footer_account(self, context):
+        """Cuenta y modo de ingreso para el pie: local, SQL o Entra ID."""
+        context = context or {}
+        host = str(context.get("host") or "").lower()
+        alias = context.get("alias") or ""
+        is_local = alias == "LOCAL-Dev" or host in ("localhost", "127.0.0.1")
+        if is_local:
+            return "local-user", "local"
+        sql_user = context.get("sql_user")
+        if sql_user:
+            return str(sql_user), context.get("auth_method") or "SQL"
+        auth = context.get("auth_method")
+        if auth:
+            return "Entra ID", str(auth)
+        return "azure-user", "Azure"
+
+    def _footer_context(self, context=None):
+        if context is not None:
+            return context
+        for candidate in (getattr(self, "_result_context", None),
+                          getattr(self, "_query_context", None)):
+            if candidate:
+                return candidate
+        connection = getattr(self, "current_connection", None)
+        return connection or {}
+
+    def set_results_footer(self, status, detail, context=None):
+        """Pie en 2 líneas estilo SSMS: estado | servidor/BD | cuenta/modo | tiempo."""
+        context = self._footer_context(context)
+        icon, label = self.FOOTER_STATUS.get(status, self.FOOTER_STATUS["info"])
+        alias = context.get("alias") or "sin conexión"
+        host = context.get("host") or "—"
+        database = context.get("database") or "—"
+        env = context.get("env")
+        server = f"🖥️ {alias} ({host}) · 🗄️ {database}" + (f" ({env})" if env else "")
+        account, mode = self._footer_account(context)
+        duration = getattr(self, "_last_duration", None)
+        elapsed = (f"⏱️ Tiempo: {self.format_duration(duration)}"
+                   if duration is not None else "⏱️ Tiempo: —")
+        head = f"{icon} {label} | {server} | 👤 {account} ({mode}) | {elapsed}"
+        text = head if not (detail or "").strip() else head + "\n" + detail.strip()
+        self.results_notice.setText(text)
+        self.results_notice.setToolTip(text)
+        return text
+
+    def footer_full_text(self):
+        """Texto completo del pie para el cuadro ampliado."""
+        return self.results_notice.text() if hasattr(self, "results_notice") else ""
+
+    def show_footer_details(self):
+        """Abrir el pie completo en un cuadro emergente con texto seleccionable."""
+        from PyQt6.QtWidgets import QDialog, QVBoxLayout, QTextEdit, QDialogButtonBox
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Detalle del pie de resultados")
+        dialog.setMinimumSize(560, 220)
+        layout = QVBoxLayout(dialog)
+        view = QTextEdit(dialog)
+        view.setReadOnly(True)
+        view.setFont(QFont("Monaco", 10))
+        view.setPlainText(self.footer_full_text())
+        layout.addWidget(view, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, dialog)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.open()
 
     EXECUTION_LABELS = {
         "preview": "Consulta",
@@ -2854,7 +2943,12 @@ class QuerySessionTab(QWidget):
                 notice += " Total de consulta separada; los datos pueden haber cambiado."
             if getattr(self, "_results_stopped", ""):
                 notice += f" {self._results_stopped}"
-            self.results_notice.setText(notice + self.duration_suffix())
+            status = self._stage_outcome
+            if status not in ("success", "partial", "error", "timeout", "cancelled"):
+                status = ("partial" if (result["truncated"] or result["shortened_cells"]
+                                        or getattr(self, "_results_stopped", ""))
+                          else "success")
+            self.set_results_footer(status, notice)
         if hasattr(self, "count_btn"):
             self.count_btn.setEnabled(bool(self._result_sets) and self.query_process is None)
         self.result_grids.tabBar().setVisible(self.result_grids.count() > 1)
@@ -2956,7 +3050,7 @@ class QuerySessionTab(QWidget):
                       else "Obteniendo plan estimado (sin ejecutar)...")
         else:
             notice = "Ejecutando vista previa limitada..."
-        self.results_notice.setText(notice)
+        self.set_results_footer("running", notice, context)
         self.log_message(f"⏳ Ejecutando {context['operation']} en {context['host']}... "
                          f"| Inicio: {self.format_wall(self._query_started_wall)}")
         self.results_text.setPlainText(
@@ -3088,9 +3182,9 @@ class QuerySessionTab(QWidget):
             if self._query_context["operation"] == "analysis":
                 self.results_text.setPlainText(result["analysis"])
                 self.result_tabs.setCurrentIndex(1)
-                self.results_notice.setText("Analisis de catalogo completado; no es un conteo del SELECT."
-                                            + self.duration_suffix())
                 status = "success"
+                self.set_results_footer(status, "Analisis de catalogo completado; no es un conteo del SELECT.",
+                                         self._query_context)
             elif self._query_context["operation"] == "plan":
                 self.show_plan_result(result, self._query_context)
                 row_count = sum(len(statement.get("nodes", []))
@@ -3102,9 +3196,10 @@ class QuerySessionTab(QWidget):
                 complete = (detail.get("capture_state", "complete") == "complete"
                             and detail.get("state") == "complete")
                 status = "success" if complete else "partial"
-                self.results_notice.setText(
+                self.set_results_footer(
+                    status,
                     f"Exportación completa: {row_count} filas en {detail['path']}. "
-                    f"{detail.get('reason', '')}" + self.duration_suffix())
+                    f"{detail.get('reason', '')}", self._query_context)
                 for message in result.get("messages", []):
                     self.log_message(message)
             elif self._query_context["operation"] == "disk":
@@ -3112,6 +3207,8 @@ class QuerySessionTab(QWidget):
                 self._disk_rows = result["disk"]["rows"]
                 row_count = self._disk_rows
                 status = "success" if self._disk_state == "complete" else "partial"
+                self.set_results_footer(status, f"Captura {self._disk_state}: {row_count} filas. "
+                                                f"{result['disk']['reason']}", self._query_context)
                 self.log_message(f"Captura {self._disk_state}: {row_count} filas. {result['disk']['reason']}")
                 self.record_capture_state(self._disk_path, result["disk"])
             elif self._query_context["operation"] == "count":
@@ -3144,9 +3241,8 @@ class QuerySessionTab(QWidget):
                                  f" en {self.format_duration(self._last_duration)}.")
                 if not self._result_sets:
                     row_count = result["affected_rows"]
-                    self.results_notice.setText(f"Operación sin grilla: {row_count} filas afectadas. "
-                                                f"{result.get('stopped', '')}"
-                                                + self.duration_suffix())
+                    self.set_results_footer(status, f"Operación sin grilla: {row_count} filas afectadas. "
+                                                    f"{result.get('stopped', '')}", self._query_context)
         except (ValueError, KeyError, TypeError, RuntimeError) as error:
             error_msg = str(error)
             if self._query_context["operation"] == "disk":
@@ -3165,8 +3261,9 @@ class QuerySessionTab(QWidget):
                 self.display_result_sets(partial, self._query_context)
                 row_count = sum(len(preview["rows"]) for preview in partial["result_sets"])
             else:
-                self.results_notice.setText(error_msg + " No se recibieron filas nuevas."
-                                            if self._query_context["operation"] == "preview" else error_msg)
+                self.set_results_footer(status, error_msg + " No se recibieron filas nuevas."
+                                        if self._query_context["operation"] == "preview" else error_msg,
+                                        self._query_context)
             self.log_message(f"{'⚠️' if status in ('timeout', 'cancelled') else '❌'} {error_msg[:2000]}")
         finally:
             self._stages_finish(status)
@@ -3363,7 +3460,7 @@ class QuerySessionTab(QWidget):
         self.plan_widget.reset()
         self.clear_executed_sql()
         self._stages_reset()
-        self.results_notice.setText("Vista previa: maximo 1.000 filas y 8 MiB.")
+        self.set_results_footer("info", "Vista previa: maximo 1.000 filas y 8 MiB.")
         self.log_message("🗑️ Resultados limpios")
     
     def start_loading_animation(self):
