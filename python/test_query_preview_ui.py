@@ -1046,6 +1046,31 @@ class QueryUITests(unittest.TestCase):
         QTest.keyClick(self.window.editor_find_input, Qt.Key.Key_Escape)
         self.assertTrue(self.window.editor_find_panel.isHidden())
 
+    def test_typing_with_find_open_does_not_move_cursor(self):
+        from PyQt6.QtTest import QTest
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtGui import QTextCursor
+        self.window.show()
+        self.window.query_editor.setPlainText("SELECT 1;\nSELECT 2;\nSELECT 3;\n")
+        self.window.open_editor_search()
+        self.window.editor_find_input.setText("SELECT 2")
+        self.wait_until(lambda: not self.window.editor_find_timer.isActive())
+        self.window.query_editor.setFocus()
+        cursor = self.window.query_editor.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        self.window.query_editor.setTextCursor(cursor)
+        end = self.window.query_editor.textCursor().position()
+        self.window.query_editor.insertPlainText("-- x")
+        self.qt_app.processEvents()
+        deadline = time.monotonic() + 0.6
+        while time.monotonic() < deadline:
+            self.qt_app.processEvents()
+            time.sleep(0.01)
+        self.assertEqual(self.window.query_editor.toPlainText(),
+                         "SELECT 1;\nSELECT 2;\nSELECT 3;\n-- x")
+        self.assertEqual(self.window.query_editor.textCursor().position(), end + 4)
+        self.assertEqual(self.window.editor_find_status.text(), "Coincidencia")
+
     def test_result_search_next_previous_wrap_and_tab_change(self):
         self.load_two_results()
         self.window.result_grids.setCurrentIndex(1)

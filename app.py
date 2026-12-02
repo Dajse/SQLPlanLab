@@ -1383,6 +1383,13 @@ class QuerySessionTab(QWidget):
         editor_menu.addAction("Abrir captura de disco...", self.open_disk_capture)
         editor_menu.addAction("Validate", self.validate_query)
         editor_menu.addAction("Clear Query", self.clear_query)
+        editor_menu.addSeparator()
+        editor_menu.addAction("Comentar/Descomentar (Ctrl+/)",
+                              lambda checked=False: self.query_editor.toggle_comment())
+        editor_menu.addAction("Duplicar línea (Ctrl+Mayús+D)",
+                              lambda checked=False: self.query_editor.duplicate_lines())
+        editor_menu.addAction("Eliminar línea (Ctrl+Mayús+K)",
+                              lambda checked=False: self.query_editor.delete_lines())
         self.history_toggle = editor_menu.addAction("Mostrar ejecuciones")
         self.history_toggle.setCheckable(True)
         self.history_toggle.setChecked(True)
@@ -1519,8 +1526,11 @@ class QuerySessionTab(QWidget):
         self.editor_find_input.textChanged.connect(lambda text: self.editor_find_timer.start())
         self.editor_find_input.returnPressed.connect(self.find_in_editor)
         self.editor_replace_input.returnPressed.connect(self.replace_current_in_editor)
-        self.query_editor.textChanged.connect(self.schedule_editor_search)
+        self.query_editor.textChanged.connect(self.refresh_editor_search_status)
         bind_shortcut(editor_section, QKeySequence.StandardKey.Find, self.open_editor_search)
+        bind_shortcut(editor_section, "Ctrl+/", self.query_editor.toggle_comment)
+        bind_shortcut(editor_section, "Ctrl+Shift+D", self.query_editor.duplicate_lines)
+        bind_shortcut(editor_section, "Ctrl+Shift+K", self.query_editor.delete_lines)
         bind_shortcut(self.editor_find_input, "Shift+Return", lambda: self.find_in_editor(True))
         bind_shortcut(self.editor_find_panel, "Esc", self.close_editor_search)
         bind_shortcut(editor_section, "Ctrl+Return", self.execute_query)
@@ -1956,9 +1966,13 @@ class QuerySessionTab(QWidget):
         self.editor_find_panel.hide()
         self.query_editor.setFocus()
 
-    def schedule_editor_search(self):
-        if not self.editor_find_panel.isHidden() and self.editor_find_input.text():
-            self.editor_find_timer.start()
+    def refresh_editor_search_status(self):
+        """Actualiza Coincidencia/Sin coincidencias al editar, sin mover el cursor."""
+        if self.editor_find_panel.isHidden() or not self.editor_find_input.text():
+            return
+        found = self.query_editor.document().find(self.editor_find_input.text(), 0)
+        self.editor_find_status.setText(
+            "Coincidencia" if not found.isNull() else "Sin coincidencias")
 
     def find_in_editor(self, backwards=False):
         self.editor_find_timer.stop()
