@@ -170,7 +170,7 @@ class ResultSqlTabTests(unittest.TestCase):
             missing = str(Path(root) / "gone.sql")
             self.window.set_executed_sql("SELECT 1;", missing)
             self.window.query_editor.setPlainText("SELECT otro;")
-            with patch.object(self.window, "log_message") as logged:
+            with patch.object(self.window.active_tab(), "log_message") as logged:
                 self.window.goto_origin_btn.click()
             self.assertEqual(self.window.query_editor.toPlainText(), "SELECT otro;")
             self.assertTrue(any("No existe el archivo de origen" in call.args[0]

@@ -50,12 +50,12 @@ class PanelToggleTests(unittest.TestCase):
         self.assertIsNotNone(corner)
         self.assertEqual(
             [button.text() for button in corner.findChildren(QToolButton)],
-            ["S1", "S2", "S9"])
+            ["S1", "S2", "S9", "⛶"])
         toolbar_buttons = [button.text()
                            for button in self.window.editor_toolbar.findChildren(QToolButton)]
         self.assertNotIn("S1", toolbar_buttons)
         self.assertNotIn("S2", toolbar_buttons)
-        self.assertIn("⛶", toolbar_buttons)
+        self.assertNotIn("S9", toolbar_buttons)
 
     def test_s9_toggle_hides_and_restores_history(self):
         self.window.panel_s9_toggle.click()

@@ -82,6 +82,9 @@ class QueryUITests(unittest.TestCase):
                             and self.window.execution_list.count() == 1)
             self.assertEqual(self.window.execution_list.count(), 1)
 
+    def tab_splitter(self):
+        return self.window.active_tab().content_splitter
+
     def test_history_panel_can_hide_and_restore(self):
         self.window.show()
         self.assertFalse(self.window.history_panel.isHidden())
@@ -89,7 +92,7 @@ class QueryUITests(unittest.TestCase):
         self.assertTrue(self.window.history_panel.isHidden())
         self.window.history_toggle.setChecked(True)
         self.assertFalse(self.window.history_panel.isHidden())
-        self.assertEqual(self.window.workspace_splitter.count(), 4)
+        self.assertEqual(self.window.workspace_splitter.count(), 3)
 
     def test_history_edge_button_restores_panel_after_hiding_and_collapsing(self):
         self.window.resize(1600, 900)
@@ -102,36 +105,36 @@ class QueryUITests(unittest.TestCase):
         self.window.history_show_button.click()
         self.qt_app.processEvents()
         self.assertFalse(self.window.history_panel.isHidden())
-        self.assertGreater(self.window.workspace_splitter.sizes()[3], 0)
-        sizes = self.window.workspace_splitter.sizes()
-        sizes[2] += sizes[3]
-        sizes[3] = 0
-        self.window.workspace_splitter.setSizes(sizes)
-        self.window.sync_history_visibility(0, 3)
+        self.assertGreater(self.tab_splitter().sizes()[1], 0)
+        sizes = self.tab_splitter().sizes()
+        sizes[0] += sizes[1]
+        sizes[1] = 0
+        self.tab_splitter().setSizes(sizes)
+        self.window.sync_history_visibility(0, 1)
         self.assertFalse(self.window.history_toggle.isChecked())
         self.window.history_show_button.click()
         self.qt_app.processEvents()
-        self.assertGreater(self.window.workspace_splitter.sizes()[3], 0)
+        self.assertGreater(self.tab_splitter().sizes()[1], 0)
 
     def test_history_splitter_can_shrink_and_grow(self):
         self.window.resize(1600, 900)
         self.window.show()
         self.qt_app.processEvents()
-        sizes = self.window.workspace_splitter.sizes()
-        sizes[2] += sizes[3] - 130
-        sizes[3] = 130
-        self.window.workspace_splitter.setSizes(sizes)
+        sizes = self.tab_splitter().sizes()
+        sizes[0] += sizes[1] - 130
+        sizes[1] = 130
+        self.tab_splitter().setSizes(sizes)
         self.qt_app.processEvents()
-        small = self.window.workspace_splitter.sizes()[3]
+        small = self.tab_splitter().sizes()[1]
         self.assertLess(small, 200)
-        sizes = self.window.workspace_splitter.sizes()
-        sizes[2] -= 220
-        sizes[3] += 220
-        self.window.workspace_splitter.setSizes(sizes)
+        sizes = self.tab_splitter().sizes()
+        sizes[0] -= 220
+        sizes[1] += 220
+        self.tab_splitter().setSizes(sizes)
         self.qt_app.processEvents()
-        self.assertGreater(self.window.workspace_splitter.sizes()[3], small + 150)
+        self.assertGreater(self.tab_splitter().sizes()[1], small + 150)
 
-    def test_switching_sql_file_flushes_previous_edits_before_history_changes(self):
+    def test_opening_sql_file_keeps_dirty_tab_and_opens_new(self):
         with tempfile.TemporaryDirectory() as root:
             first = Path(root) / "first.sql"
             second = Path(root) / "second.sql"
@@ -143,10 +146,13 @@ class QueryUITests(unittest.TestCase):
             item = app_module.QTreeWidgetItem()
             item.setData(0, app_module.Qt.ItemDataRole.UserRole, ("file", str(second)))
             self.window.on_project_item_selected(item, 0)
-            self.window.perform_auto_save()
-            self.assertEqual(first.read_text(), "SELECT 1")
-            self.assertEqual(second.read_text(), "SELECT 2")
+            self.assertEqual(first.read_text(), "SELECT 0")
+            self.assertEqual(len(self.window.session_tabs_list()), 2)
             self.assertEqual(self.window.current_file, str(second))
+            self.assertEqual(self.window.query_editor.toPlainText(), "SELECT 2")
+            self.assertEqual(self.window.session_tabs_list()[0].current_file, str(first))
+            self.assertEqual(self.window.session_tabs_list()[0].query_editor.toPlainText(),
+                             "SELECT 1")
 
     def test_cleanup_confirmation_active_guard_and_selected_capture_reset(self):
         self.window.capture_query_to_disk(automatic=True)
@@ -180,7 +186,7 @@ class QueryUITests(unittest.TestCase):
     def test_switching_file_while_capture_runs_does_not_reassign_history(self):
         from capture_history import list_captures
         with tempfile.TemporaryDirectory() as root, \
-             patch.object(self.window, "start_sql_task") as start:
+             patch.object(self.window.active_tab(), "start_sql_task") as start:
             original_source = str(Path(root) / "project/first.sql")
             self.window.current_file = original_source
             self.window.capture_query_to_disk(automatic=True)
@@ -240,7 +246,7 @@ class QueryUITests(unittest.TestCase):
 
     def test_saved_settings_drive_run_and_unsaved_values_do_not(self):
         self.window.disk_rows_spin.setValue(7)
-        with patch.object(self.window, "start_sql_task") as start:
+        with patch.object(self.window.active_tab(), "start_sql_task") as start:
             self.window.execute_query()
             self.assertEqual(start.call_args.args[0]["preview_rows"], 1000)
             self.window.save_settings()
@@ -260,7 +266,7 @@ class QueryUITests(unittest.TestCase):
         self.window.query_editor.setTextCursor(cursor)
         self.assertEqual(self.window.execute_btn.text(), "▶ RUN (section)")
         self.assertIn("solo la selección", self.window.execute_btn.toolTip())
-        with patch.object(self.window, "start_sql_task") as start:
+        with patch.object(self.window.active_tab(), "start_sql_task") as start:
             self.window.execute_btn.click()
             self.assertEqual(start.call_args.args[0]["query"], selected)
             cursor.clearSelection()
@@ -277,7 +283,7 @@ class QueryUITests(unittest.TestCase):
         self.window.query_editor.setTextCursor(cursor)
         self.window.limit_rows_check.setChecked(False)
         self.window.save_settings()
-        with patch.object(self.window, "start_sql_task") as start:
+        with patch.object(self.window.active_tab(), "start_sql_task") as start:
             self.window.execute_query()
         request = start.call_args.args[0]
         self.assertEqual(request["operation"], "disk")
@@ -293,7 +299,7 @@ class QueryUITests(unittest.TestCase):
         self.window.save_settings()
         with patch.object(app_module.QMessageBox, "question",
                           return_value=app_module.QMessageBox.StandardButton.Yes) as confirm, \
-             patch.object(self.window, "start_sql_task") as start:
+             patch.object(self.window.active_tab(), "start_sql_task") as start:
             self.window.execute_query()
         confirm.assert_not_called()
         start.assert_not_called()
@@ -316,7 +322,7 @@ class QueryUITests(unittest.TestCase):
         self.window.limit_rows_check.setChecked(False)
         self.window.save_settings()
         self.window.set_protected_enabled(False)
-        with patch.object(self.window, "start_sql_task") as start:
+        with patch.object(self.window.active_tab(), "start_sql_task") as start:
             self.window.execute_query()
         start.assert_called_once()
         self.assertEqual(start.call_args.args[0]["operation"], "preview")
@@ -330,7 +336,7 @@ class QueryUITests(unittest.TestCase):
         self.window.save_settings()
         self.window.set_protected_enabled(False)
         self.window.set_protected_enabled(True)
-        with patch.object(self.window, "start_sql_task") as start:
+        with patch.object(self.window.active_tab(), "start_sql_task") as start:
             self.window.execute_query()
         start.assert_not_called()
 
@@ -338,7 +344,7 @@ class QueryUITests(unittest.TestCase):
         self.window.query_editor.setPlainText("SELECT 1;\nEXEC dbo.Report;")
         self.window.limit_rows_check.setChecked(False)
         self.window.save_settings()
-        with patch.object(self.window, "start_sql_task"):
+        with patch.object(self.window.active_tab(), "start_sql_task"):
             self.window.execute_query()
         tooltip = self.window.protected_warning_button.toolTip()
         self.assertIn("SELECT independiente", tooltip)
@@ -436,7 +442,7 @@ class QueryUITests(unittest.TestCase):
     def test_unlimited_run_automatically_captures_and_passes_ram_policy(self):
         with tempfile.TemporaryDirectory() as folder, \
              patch.object(app_module, "CAPTURES_DIRECTORY", Path(folder) / "captures"), \
-             patch.object(self.window, "start_sql_task") as start:
+             patch.object(self.window.active_tab(), "start_sql_task") as start:
             self.window.limit_rows_check.setChecked(False)
             self.window.limit_disk_check.setChecked(False)
             self.window.ram_limit_check.setChecked(True)
@@ -458,7 +464,7 @@ class QueryUITests(unittest.TestCase):
 
     def test_automatic_capture_directory_failure_does_not_start_query(self):
         with patch.object(app_module.os, "makedirs", side_effect=PermissionError("read only")), \
-             patch.object(self.window, "start_sql_task") as start:
+             patch.object(self.window.active_tab(), "start_sql_task") as start:
             self.window.capture_query_to_disk(automatic=True)
             start.assert_not_called()
         self.assertIn("read only", self.window.messages_log.toPlainText())
@@ -466,11 +472,11 @@ class QueryUITests(unittest.TestCase):
     def test_large_limit_routes_to_disk_and_rejects_batches_without_execution(self):
         self.window.disk_rows_spin.setValue(2_000_000)
         self.window.save_settings()
-        with patch.object(self.window, "capture_query_to_disk") as capture:
+        with patch.object(self.window.active_tab(), "capture_query_to_disk") as capture:
             self.window.execute_query()
             capture.assert_called_once_with(automatic=True)
         self.window.query_editor.setPlainText("SELECT 1; DELETE FROM dbo.Test")
-        with patch.object(self.window, "start_sql_task") as start, \
+        with patch.object(self.window.active_tab(), "start_sql_task") as start, \
              patch.object(app_module.QMessageBox, "question",
                           return_value=app_module.QMessageBox.StandardButton.No):
             self.window.execute_query()
@@ -494,8 +500,8 @@ class QueryUITests(unittest.TestCase):
             previous = dict(self.window._saved_query_settings)
             with patch.object(app_module.QMessageBox, "question",
                               return_value=app_module.QMessageBox.StandardButton.Yes) as confirm, \
-                 patch.object(self.window, "start_sql_task") as start, \
-                 patch.object(self.window, "capture_query_to_disk") as capture:
+                 patch.object(self.window.active_tab(), "start_sql_task") as start, \
+                 patch.object(self.window.active_tab(), "capture_query_to_disk") as capture:
                 self.window.execute_query()
                 start.assert_not_called()
                 capture.assert_not_called()
@@ -539,7 +545,7 @@ class QueryUITests(unittest.TestCase):
             self.window.save_settings()
             with patch.object(app_module.QMessageBox, "question",
                               return_value=app_module.QMessageBox.StandardButton.Yes) as confirm, \
-                 patch.object(self.window, "start_sql_task") as start:
+                 patch.object(self.window.active_tab(), "start_sql_task") as start:
                 self.window.authorize_protected_script()
                 self.window.execute_query()
                 self.window.execute_query()
@@ -572,7 +578,7 @@ class QueryUITests(unittest.TestCase):
             self.window.save_settings()
             with patch.object(app_module.QMessageBox, "question",
                               return_value=app_module.QMessageBox.StandardButton.Yes) as confirm, \
-                 patch.object(self.window, "start_sql_task") as start:
+                 patch.object(self.window.active_tab(), "start_sql_task") as start:
                 self.window.execute_query()
                 self.assertEqual(start.call_count, 0)
                 self.window.protected_warning_button.click()
@@ -592,7 +598,7 @@ class QueryUITests(unittest.TestCase):
             with patch.object(config, "save", return_value=False), \
                  patch.object(app_module.QMessageBox, "question",
                               return_value=app_module.QMessageBox.StandardButton.Yes) as confirm, \
-                 patch.object(self.window, "start_sql_task") as start:
+                 patch.object(self.window.active_tab(), "start_sql_task") as start:
                 self.window.authorize_protected_script()
                 self.window.execute_query()
                 self.window.execute_query()
@@ -1092,7 +1098,7 @@ class QueryUITests(unittest.TestCase):
         from PyQt6.QtWidgets import QToolButton
         download = next(button for button in self.window.results_toolbar.findChildren(QToolButton)
                         if button.text() == "Download")
-        with patch.object(self.window, "export_results") as export:
+        with patch.object(self.window.active_tab(), "export_results") as export:
             for kind, action in zip(("csv", "json", "xlsx"), download.menu().actions()):
                 action.trigger()
                 export.assert_called_with(kind)
