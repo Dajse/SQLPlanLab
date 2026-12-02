@@ -87,5 +87,93 @@ class ReplaceTests(unittest.TestCase):
         self.assertEqual(editor.textCursor().selectedText(), "a")
 
 
+class CommentDuplicateDeleteTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.qt_app = QApplication.instance() or QApplication([])
+
+    def make_editor(self, text):
+        editor = SqlEditor()
+        editor.setPlainText(text)
+        return editor
+
+    def select_lines(self, editor, first, last):
+        start = editor.document().findBlockByNumber(first).position()
+        end_block = editor.document().findBlockByNumber(last)
+        end = end_block.position() + len(end_block.text())
+        cursor = editor.textCursor()
+        cursor.setPosition(start)
+        cursor.setPosition(end, cursor.MoveMode.KeepAnchor)
+        editor.setTextCursor(cursor)
+
+    def test_toggle_comment_comments_and_uncomments(self):
+        editor = self.make_editor("SELECT 1;\n  SELECT 2;\n\nSELECT 3;")
+        self.select_lines(editor, 0, 3)
+        self.assertTrue(editor.toggle_comment())
+        self.assertEqual(editor.toPlainText(),
+                         "-- SELECT 1;\n  -- SELECT 2;\n\n-- SELECT 3;")
+        self.assertTrue(editor.toggle_comment())
+        self.assertEqual(editor.toPlainText(),
+                         "SELECT 1;\n  SELECT 2;\n\nSELECT 3;")
+
+    def test_toggle_comment_current_line_without_selection(self):
+        editor = self.make_editor("SELECT 1;\nSELECT 2;")
+        cursor = editor.textCursor()
+        cursor.setPosition(editor.document().findBlockByNumber(1).position() + 3)
+        editor.setTextCursor(cursor)
+        self.assertTrue(editor.toggle_comment())
+        self.assertEqual(editor.toPlainText(), "SELECT 1;\n-- SELECT 2;")
+
+    def test_toggle_comment_partial_uncomment_adds_comment(self):
+        editor = self.make_editor("-- SELECT 1;\nSELECT 2;")
+        self.select_lines(editor, 0, 1)
+        editor.toggle_comment()
+        self.assertEqual(editor.toPlainText(), "-- -- SELECT 1;\n-- SELECT 2;")
+
+    def test_toggle_comment_blank_only_does_nothing(self):
+        editor = self.make_editor("   \n  ")
+        self.select_lines(editor, 0, 1)
+        self.assertFalse(editor.toggle_comment())
+        self.assertEqual(editor.toPlainText(), "   \n  ")
+
+    def test_duplicate_current_line(self):
+        editor = self.make_editor("SELECT 1;\nSELECT 2;")
+        cursor = editor.textCursor()
+        cursor.setPosition(editor.document().findBlockByNumber(0).position() + 4)
+        editor.setTextCursor(cursor)
+        self.assertTrue(editor.duplicate_lines())
+        self.assertEqual(editor.toPlainText(), "SELECT 1;\nSELECT 1;\nSELECT 2;")
+        self.assertEqual(editor.textCursor().blockNumber(), 1)
+
+    def test_duplicate_selection(self):
+        editor = self.make_editor("a\nb\nc")
+        self.select_lines(editor, 0, 1)
+        editor.duplicate_lines()
+        self.assertEqual(editor.toPlainText(), "a\nb\na\nb\nc")
+
+    def test_delete_middle_line(self):
+        editor = self.make_editor("a\nb\nc")
+        cursor = editor.textCursor()
+        cursor.setPosition(editor.document().findBlockByNumber(1).position())
+        editor.setTextCursor(cursor)
+        self.assertTrue(editor.delete_lines())
+        self.assertEqual(editor.toPlainText(), "a\nc")
+        self.assertEqual(editor.textCursor().blockNumber(), 1)
+
+    def test_delete_last_line(self):
+        from PyQt6.QtGui import QTextCursor
+        editor = self.make_editor("a\nb")
+        cursor = editor.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        editor.setTextCursor(cursor)
+        self.assertTrue(editor.delete_lines())
+        self.assertEqual(editor.toPlainText(), "a")
+
+    def test_delete_only_line(self):
+        editor = self.make_editor("solo")
+        self.assertTrue(editor.delete_lines())
+        self.assertEqual(editor.toPlainText(), "")
+
+
 if __name__ == "__main__":
     unittest.main()

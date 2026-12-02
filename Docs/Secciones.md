@@ -78,6 +78,8 @@ cronómetro de `S3` también lo muestra/oculta al hacer clic.
 De izquierda a derecha: `▶ RUN` (ejecuta la selección o todo),
 `📋 PLAN` con menú (estimado sin ejecutar / real con estadísticas),
 `Cancelar`, separador, `Format`, `Buscar`, `Analizar`, menú `Más`
+(con `Comentar/Descomentar (Ctrl+/)`, `Duplicar línea`
+`(Ctrl+Mayús+D)`, `Eliminar línea (Ctrl+Mayús+K)` entre sus opciones)
 (`Cargar a disco...`, `Abrir captura de disco...`, `Validate`,
 `Clear Query`, `Mostrar ejecuciones`), separador, `Guardar`
 (guarda en el archivo actual o, si es script nuevo, en un proyecto
@@ -96,6 +98,9 @@ política de límites, `⏳` carga.
 
 Se abre con `Buscar` o `Cmd+F`: campo `Buscar en SQL...`, estado,
 `↑ ↓ ×`, y fila `Reemplazar:` (`Reemplazar`, `Todo`) tras pulsar `>`.
+Escribir en el editor ya no mueve el cursor aunque el panel esté
+abierto (antes re-saltaba a la coincidencia); solo actualiza el
+aviso Coincidencia/Sin coincidencias.
 
 ## S5 — Panel de ejecución
 

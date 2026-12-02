@@ -232,6 +232,121 @@ class SqlEditor(QPlainTextEdit):
         self.ensureCursorVisible()
         return count
 
+    def _selected_block_range(self):
+        """Bloques tocados por el cursor o la selección (línea completa si no hay selección)."""
+        cursor = self.textCursor()
+        if cursor.hasSelection():
+            start_block = self.document().findBlock(cursor.selectionStart())
+            end_block = self.document().findBlock(cursor.selectionEnd())
+            if (cursor.selectionEnd() == end_block.position()
+                    and end_block.blockNumber() > start_block.blockNumber()):
+                end_block = end_block.previous()
+        else:
+            start_block = end_block = cursor.block()
+        return start_block, end_block
+
+    def toggle_comment(self):
+        """Comenta/descomenta con -- las líneas tocadas. Un solo paso de undo."""
+        start_block, end_block = self._selected_block_range()
+        first_line = start_block.blockNumber()
+        last_line = end_block.blockNumber()
+        had_selection = self.textCursor().hasSelection()
+        column = self.textCursor().positionInBlock()
+        blocks = []
+        block = start_block
+        while True:
+            blocks.append(block)
+            if block == end_block:
+                break
+            block = block.next()
+        targets = [block for block in blocks if block.text().strip()]
+        if not targets:
+            return False
+        commented = all(re.match(r"\s*--", block.text()) for block in targets)
+        edit = QTextCursor(self.document())
+        edit.beginEditBlock()
+        try:
+            for block in blocks:
+                text = block.text()
+                if not text.strip():
+                    continue
+                inner = QTextCursor(block)
+                if commented:
+                    match = re.match(r"(\s*)-- ?", text)
+                    if match:
+                        inner.setPosition(block.position() + len(match.group(1)))
+                        inner.setPosition(inner.position() + len(match.group(0)) - len(match.group(1)),
+                                          QTextCursor.MoveMode.KeepAnchor)
+                        inner.removeSelectedText()
+                else:
+                    indent = len(text) - len(text.lstrip())
+                    inner.setPosition(block.position() + indent)
+                    inner.insertText("-- ")
+        finally:
+            edit.endEditBlock()
+        restore = QTextCursor(self.document())
+        first = self.document().findBlockByNumber(first_line)
+        last = self.document().findBlockByNumber(last_line)
+        if had_selection and first.isValid() and last.isValid():
+            restore.setPosition(first.position())
+            restore.setPosition(last.position() + len(last.text()),
+                                QTextCursor.MoveMode.KeepAnchor)
+        elif first.isValid():
+            restore.setPosition(first.position() + min(column, len(first.text())))
+        self.setTextCursor(restore)
+        return True
+
+    def duplicate_lines(self):
+        """Duplica la línea actual o las líneas seleccionadas debajo."""
+        cursor = self.textCursor()
+        start_block, end_block = self._selected_block_range()
+        lines = []
+        block = start_block
+        while True:
+            lines.append(block.text())
+            if block == end_block:
+                break
+            block = block.next()
+        column = cursor.positionInBlock()
+        insert_at = end_block.position() + len(end_block.text())
+        edit = QTextCursor(self.document())
+        edit.beginEditBlock()
+        try:
+            edit.setPosition(insert_at)
+            edit.insertText("\n" + "\n".join(lines))
+        finally:
+            edit.endEditBlock()
+        first_dup = self.document().findBlockByNumber(end_block.blockNumber() + 1)
+        if first_dup.isValid():
+            place = QTextCursor(self.document())
+            place.setPosition(first_dup.position() + min(column, len(first_dup.text())))
+            self.setTextCursor(place)
+        return True
+
+    def delete_lines(self):
+        """Elimina la línea actual o las líneas seleccionadas completas."""
+        start_block, end_block = self._selected_block_range()
+        next_block = end_block.next()
+        if next_block.isValid():
+            start, end = start_block.position(), next_block.position()
+        elif start_block.blockNumber() > 0:
+            start = start_block.previous().position() + len(start_block.previous().text())
+            end = end_block.position() + len(end_block.text())
+        else:
+            start, end = start_block.position(), end_block.position() + len(end_block.text())
+        edit = QTextCursor(self.document())
+        edit.beginEditBlock()
+        try:
+            edit.setPosition(start)
+            edit.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+            edit.removeSelectedText()
+        finally:
+            edit.endEditBlock()
+        place = QTextCursor(self.document())
+        place.setPosition(min(start, max(0, self.document().characterCount() - 1)))
+        self.setTextCursor(place)
+        return True
+
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not event.modifiers():
             cursor = self.textCursor()
