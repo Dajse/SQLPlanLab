@@ -1316,6 +1316,9 @@ class QuerySessionTab(QWidget):
 
     @property
     def current_connection(self):
+        for collection in self._app.collections:
+            if self in collection.tabs:
+                return collection.connection
         return self._app.current_connection
 
     @property
@@ -3812,7 +3815,37 @@ class QuerySessionTab(QWidget):
         if getattr(self, "app_messages_list", None) is not None:
             self.app_messages_list.clear()
             self.log_message("🗑️ Mensajes limpiados")
-    
+
+
+class SessionCollection:
+    """Agrupa pestañas de sesión bajo una misma conexión (solo en memoria)."""
+
+    def __init__(self, name):
+        self.name = name
+        self.connection = None
+        self.tabs = []
+        self.current = 0
+
+    def label(self):
+        conn = self.connection or {}
+        base = f"📁 {self.name}"
+        if conn.get("alias"):
+            base += f" — {conn['alias']}"
+            if conn.get("env"):
+                base += f" ({conn['env']})"
+        else:
+            base += " — sin conexión"
+        count = len(self.tabs)
+        base += f" · {count} pestaña" + ("" if count == 1 else "s")
+        return base
+
+    @staticmethod
+    def conn_key(connection):
+        if not connection:
+            return None
+        return (connection.get("host"), connection.get("database"),
+                connection.get("alias"))
+
 class CloudSqlOpsApp(QMainWindow):
     """Main application window"""
     
@@ -3828,8 +3861,12 @@ class CloudSqlOpsApp(QMainWindow):
         self.cache = CacheManager()
         self.audit = AuditLogger()
         
-        # Track current connection (global; cada pestaña ejecuta sobre ella)
-        self.current_connection = None
+        # Colecciones de sesiones (cada una con su propia conexión)
+        self.collections = []
+        self.active_collection = None
+        self._collection_counter = 0
+        self._tree_conn_key = None
+        self._switching_collection = False
         self._projects_width = PROJECTS_BASE_WIDTH
         self._database_width = 220
         self._editor_maximized = False
@@ -3912,25 +3949,31 @@ class CloudSqlOpsApp(QMainWindow):
         left_layout.addWidget(new_file_btn)
         
 
-        # ===== MIDDLE PANEL: DATABASE TREE + CONNECTION BUTTON =====
+        # ===== MIDDLE PANEL: COLECCIONES + DATABASE TREE =====
         middle_panel = QWidget()
         middle_layout = QVBoxLayout(middle_panel)
         middle_layout.setContentsMargins(5, 5, 5, 5)
-        
-        # Connection button
-        self.connection_btn = QPushButton("⚙️ Cambiar Conexión")
+
+        middle_layout.addWidget(QLabel("📚 COLECCIONES DE SESIONES"))
+        self.collections_list = QListWidget()
+        self.collections_list.setMaximumHeight(120)
+        self.collections_list.setToolTip("Cada colección agrupa pestañas bajo su propia conexión")
+        self.collections_list.currentRowChanged.connect(self._on_collection_selected)
+        middle_layout.addWidget(self.collections_list)
+        collections_buttons = QHBoxLayout()
+        collections_buttons.setContentsMargins(0, 0, 0, 0)
+        new_collection_btn = QPushButton("+ Nueva")
+        new_collection_btn.setToolTip("Crear una colección de sesiones")
+        new_collection_btn.clicked.connect(self.new_collection)
+        collections_buttons.addWidget(new_collection_btn)
+        # Connection button (cambia la conexión de la colección activa)
+        self.connection_btn = QPushButton("⚙️ Conexión")
         self.connection_btn.setStyleSheet("QPushButton { background-color: #2196F3; color: white; padding: 8px; border-radius: 4px; font-weight: bold; }")
         self.connection_btn.clicked.connect(self.show_connection_dialog)
-        middle_layout.addWidget(self.connection_btn)
-        
-        # Current connection info
-        self.connection_info_label = ClickableLabel("🔴 Desconectado")
-        self.connection_info_label.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.connection_info_label.setToolTip("Ver datos de conexión")
-        self.connection_info_label.clicked.connect(self.show_connection_details)
-        self.connection_info_label.setStyleSheet("QLabel { background: #ffe0e0; padding: 8px; border: 1px solid #ff6b6b; border-radius: 4px; }")
-        middle_layout.addWidget(self.connection_info_label)
-        
+        self.connection_btn.setToolTip("Cambiar la conexión de la colección activa")
+        collections_buttons.addWidget(self.connection_btn)
+        middle_layout.addLayout(collections_buttons)
+
         # Database tree
         database_heading = QHBoxLayout()
         database_heading.setContentsMargins(0, 0, 0, 0)
@@ -4026,6 +4069,12 @@ class CloudSqlOpsApp(QMainWindow):
         self.editor_maximize_btn.setToolTip("Maximizar editor: oculta S1, S2 y S9 (clic de nuevo para restaurar)")
         self.editor_maximize_btn.toggled.connect(self.set_editor_maximized)
         corner_layout.addWidget(self.editor_maximize_btn)
+        self.connection_info_label = ClickableLabel("🔴 Desconectado")
+        self.connection_info_label.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.connection_info_label.setToolTip("Conexión de la colección activa (clic para ver detalles)")
+        self.connection_info_label.clicked.connect(self.show_connection_details)
+        self.connection_info_label.setStyleSheet("QLabel { background: #ffe0e0; padding: 1px 8px; border: 1px solid #ff6b6b; border-radius: 4px; font-size: 12px; }")
+        corner_layout.addWidget(self.connection_info_label)
         self.tabs.setCornerWidget(tabs_corner, Qt.Corner.TopLeftCorner)
 
         self.tabs.addTab(self.create_audit_tab(), "📋 Audit Log")
@@ -4035,8 +4084,15 @@ class CloudSqlOpsApp(QMainWindow):
 
         self.status_label = self.statusBar()
         self.update_status()
+        self._collection_counter += 1
+        first = SessionCollection(f"Colección {self._collection_counter}")
+        self.collections.append(first)
+        self.active_collection = first
         self._new_session_tab(title="script1")
         self._tabs_ready = True
+        self.update_connection_info()
+        self._tree_conn_key = SessionCollection.conn_key(self.current_connection)
+        self._refresh_collections_list()
         self._sync_panel_toggles()
 
     def setup_auto_save(self):
@@ -4047,7 +4103,7 @@ class CloudSqlOpsApp(QMainWindow):
 
     def _autosave_all(self):
         """Guardar los pendientes de las pestañas con auto-guardado activado."""
-        for tab in self.session_tabs_list():
+        for tab in self.all_session_tabs():
             if not tab._wants_autosave():
                 continue
             try:
@@ -4056,6 +4112,18 @@ class CloudSqlOpsApp(QMainWindow):
                 tab.log_message(f"❌ No se pudo auto-guardar: {error}")
 
     # ===== PESTAÑAS DE SESION =====
+    @property
+    def current_connection(self):
+        """Conexión de la colección activa (cada colección tiene la suya)."""
+        if self.active_collection is not None:
+            return self.active_collection.connection
+        return None
+
+    @current_connection.setter
+    def current_connection(self, value):
+        if self.active_collection is not None:
+            self.active_collection.connection = value
+
     def session_tabs_list(self):
         """Pestañas de sesión reales (sin el botón +)."""
         tabs = []
@@ -4091,8 +4159,11 @@ class CloudSqlOpsApp(QMainWindow):
                 self.session_tabs.addTab(plus, "+")
                 plus_index = self.session_tabs.count() - 1
             self.session_tabs.insertTab(plus_index, tab, name)
+            if self.active_collection is not None and tab not in self.active_collection.tabs:
+                self.active_collection.tabs.append(tab)
             if select:
                 self.session_tabs.setCurrentWidget(tab)
+            self._refresh_collections_list()
             return tab
         finally:
             self._creating_tab = False
@@ -4128,30 +4199,146 @@ class CloudSqlOpsApp(QMainWindow):
             if answer != QMessageBox.StandardButton.Yes:
                 return
         self.session_tabs.removeTab(index)
+        if self.active_collection is not None and widget in self.active_collection.tabs:
+            self.active_collection.tabs.remove(widget)
         widget.deleteLater()
         if not self.session_tabs_list():
             self._new_session_tab()
         self._refresh_window_title()
+        self._refresh_collections_list()
 
     def _on_session_changed(self, index):
         widget = self.session_tabs.widget(index)
         if widget is not None and widget.objectName() == "plus_tab":
             self._new_session_tab()
             return
+        if self.active_collection is not None and isinstance(widget, QuerySessionTab):
+            try:
+                self.active_collection.current = self.active_collection.tabs.index(widget)
+            except ValueError:
+                self.active_collection.current = 0
         self._refresh_window_title()
         self._sync_panel_toggles()
+        self._refresh_collections_list()
         if self._editor_maximized and isinstance(widget, QuerySessionTab):
             widget.set_history_visible(False)
+
+    # ===== COLECCIONES DE SESIONES =====
+    def new_collection(self):
+        """Crear una colección vacía (sin conexión) y pasar a ella."""
+        self._collection_counter += 1
+        collection = SessionCollection(f"Colección {self._collection_counter}")
+        self.collections.append(collection)
+        self._show_collection(collection)
+        self.log_message(f"📁 Colección creada: {collection.name} (sin conexión; usa ⚙️ Conexión).")
+        return collection
+
+    def session_collections(self):
+        return list(self.collections)
+
+    def all_session_tabs(self):
+        """Todas las pestañas de todas las colecciones (visibles o no)."""
+        tabs = []
+        for collection in self.collections:
+            tabs.extend(tab for tab in collection.tabs if tab not in tabs)
+        for tab in self.session_tabs_list():
+            if tab not in tabs:
+                tabs.append(tab)
+        return tabs
+
+    def _refresh_collections_list(self):
+        """Pintar la lista de colecciones con su conexión y pestañas."""
+        if not hasattr(self, "collections_list"):
+            return
+        self.collections_list.blockSignals(True)
+        try:
+            self.collections_list.clear()
+            for collection in self.collections:
+                self.collections_list.addItem(collection.label())
+            if self.active_collection in self.collections:
+                self.collections_list.setCurrentRow(self.collections.index(self.active_collection))
+        finally:
+            self.collections_list.blockSignals(False)
+
+    def _on_collection_selected(self, row):
+        if row < 0 or row >= len(self.collections) or self._switching_collection:
+            return
+        self._show_collection(self.collections[row])
+
+    def _show_collection(self, collection, select_tab=None):
+        """Mostrar las pestañas de una colección sin tocar las demás (siguen corriendo)."""
+        if collection not in self.collections:
+            return
+        previous = self.active_collection
+        if previous is not None and previous is not collection:
+            previous.tabs = self.session_tabs_list()
+            current = self.active_tab()
+            previous.current = previous.tabs.index(current) if current in previous.tabs else 0
+        self.active_collection = collection
+        self._switching_collection = True
+        try:
+            self.session_tabs.blockSignals(True)
+            while self.session_tabs_list():
+                self.session_tabs.removeTab(self.session_tabs.indexOf(self.session_tabs_list()[0]))
+            for tab in collection.tabs:
+                plus_at = self._plus_index()
+                if plus_at < 0:
+                    self.session_tabs.addTab(tab, tab.tab_name)
+                else:
+                    self.session_tabs.insertTab(plus_at, tab, tab.tab_name)
+                tab._refresh_title()
+            if not collection.tabs:
+                self._new_session_tab()
+                return
+            target = collection.tabs[select_tab] if isinstance(select_tab, int) and 0 <= select_tab < len(collection.tabs) else collection.tabs[min(collection.current, len(collection.tabs) - 1)]
+            self.session_tabs.setCurrentWidget(target)
+        finally:
+            self.session_tabs.blockSignals(False)
+            self._switching_collection = False
+        self._refresh_window_title()
+        self.update_connection_info()
+        self._maybe_reload_tree()
+        self._refresh_collections_list()
+        self._sync_panel_toggles()
+        active = self.active_tab()
+        if active is not None:
+            self.sync_history_chrome(active)
+        if self._editor_maximized and active is not None:
+            active.set_history_visible(False)
+
+    def _maybe_reload_tree(self):
+        """Recargar el árbol S2 solo si cambió la conexión."""
+        key = SessionCollection.conn_key(self.current_connection)
+        if key == self._tree_conn_key:
+            return
+        self._tree_conn_key = key
+        if self.current_connection:
+            self.database_tree.load_database_objects(self.current_connection)
+        else:
+            self.database_tree.clear()
+
+    def _refresh_window_title(self):
+        base = "SQLPlanLab"
+        tab = self.active_tab()
+        title = f"{base} - {tab.tab_name}" if tab is not None else base
+        if self.active_collection is not None:
+            title += f" [{self.active_collection.name}]"
+        if self.current_connection:
+            title += f" - {self.current_connection['alias']} ({self.current_connection['env']})"
+        self.setWindowTitle(title)
 
     def open_file_in_tab(self, file_path):
         """Abrir un SQL: enfoca su pestaña, reutiliza la actual si está
         intacta (sin ejecutar ni modificar) o abre una nueva con marca."""
         target = str(Path(file_path))
-        for tab in self.session_tabs_list():
-            if tab.current_file and os.path.abspath(tab.current_file) == os.path.abspath(target):
-                self.session_tabs.setCurrentWidget(tab)
-                self._select_project_item(target)
-                return tab
+        for collection in self.collections:
+            for tab in collection.tabs:
+                if tab.current_file and os.path.abspath(tab.current_file) == os.path.abspath(target):
+                    if collection is not self.active_collection:
+                        self._show_collection(collection)
+                    self.session_tabs.setCurrentWidget(tab)
+                    self._select_project_item(target)
+                    return tab
         try:
             with open(target, 'r', encoding='utf-8') as handle:
                 content = handle.read()
@@ -4212,14 +4399,6 @@ class CloudSqlOpsApp(QMainWindow):
         self.history_show_button.setText("»" if visible else "«")
         self.history_show_button.blockSignals(False)
         self._sync_panel_toggles()
-
-    def _refresh_window_title(self):
-        base = "SQLPlanLab"
-        tab = self.active_tab()
-        title = f"{base} - {tab.tab_name}" if tab is not None else base
-        if self.current_connection:
-            title += f" - {self.current_connection['alias']} ({self.current_connection['env']})"
-        self.setWindowTitle(title)
 
     def log_message(self, message):
         """Bitácora de la app: va a la pestaña activa."""
@@ -4387,7 +4566,7 @@ class CloudSqlOpsApp(QMainWindow):
             self._saved_query_settings = dict(QUERY_DEFAULTS)
             QTimer.singleShot(0, lambda message=str(error): self.log_message(
                 f"❌ {message} Se usan limites protectores; revisa Configuracion."))
-        for tab in self.session_tabs_list():
+        for tab in self.all_session_tabs():
             tab.update_query_policy_label()
         layout.addWidget(QLabel("Resultados y proteccion del equipo"))
         perf_layout = QVBoxLayout()
@@ -4519,18 +4698,21 @@ class CloudSqlOpsApp(QMainWindow):
             self.log_message("❌ No se pudo guardar la configuracion.")
             return
         self._saved_query_settings = values
-        for tab in self.session_tabs_list():
+        for tab in self.all_session_tabs():
             tab.update_query_policy_label()
         self.settings_status.setText("Configuracion guardada. Se aplica a nuevas ejecuciones.")
         self.log_message("✅ Configuracion guardada.")
     
     def show_connection_dialog(self):
-        """Mostrar diálogo de conexión"""
+        """Mostrar diálogo de conexión (para la colección activa)."""
         dialog = ServerConnectionDialog(self.config, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.current_connection = dialog.result_data
             self.update_connection_info()
             self.database_tree.load_database_objects(self.current_connection)
+            self._tree_conn_key = SessionCollection.conn_key(self.current_connection)
+            self._refresh_collections_list()
+            self._refresh_window_title()
             self.log_message(f"✅ Conectado a {self.current_connection['alias']} ({self.current_connection['database']})")
     
     def update_connection_info(self):
@@ -4549,13 +4731,13 @@ class CloudSqlOpsApp(QMainWindow):
                 text_color = "#2e7d32"  # Verde oscuro
             
             self.connection_info_label.setText(info)
-            self.connection_info_label.setStyleSheet(f"QLabel {{ background: {color}; color: {text_color}; padding: 8px; border: 2px solid {text_color}; border-radius: 4px; font-weight: bold; }}")
+            self.connection_info_label.setStyleSheet(f"QLabel {{ background: {color}; color: {text_color}; padding: 1px 8px; border: 1px solid {text_color}; border-radius: 4px; font-weight: bold; font-size: 12px; }}")
             self._refresh_window_title()
             # Actualizar status bar
             self.statusBar().showMessage(f"✅ Conectado: {self.current_connection['alias']} | {self.current_connection['database']}")
         else:
             self.connection_info_label.setText("🔴 Desconectado")
-            self.connection_info_label.setStyleSheet("QLabel { background: #ffebee; color: #b71c1c; padding: 8px; border: 2px solid #b71c1c; border-radius: 4px; font-weight: bold; }")
+            self.connection_info_label.setStyleSheet("QLabel { background: #ffebee; color: #b71c1c; padding: 1px 8px; border: 1px solid #b71c1c; border-radius: 4px; font-weight: bold; font-size: 12px; }")
             self.statusBar().showMessage("🔴 Desconectado")
 
     def connection_detail_rows(self):
@@ -4737,7 +4919,7 @@ class CloudSqlOpsApp(QMainWindow):
             QMessageBox.StandardButton.No)
         if answer != QMessageBox.StandardButton.Yes:
             return
-        affected = [tab for tab in self.session_tabs_list()
+        affected = [tab for tab in self.all_session_tabs()
                     if tab.current_file and (tab.current_file == path
                                              or tab.current_file.startswith(path + os.sep))]
         for tab in affected:
@@ -4749,12 +4931,13 @@ class CloudSqlOpsApp(QMainWindow):
         except (ValueError, OSError) as error:
             self.log_message(f"❌ No se pudo eliminar: {error}")
             return
-        for index in range(self.session_tabs.count() - 1, -1, -1):
-            widget = self.session_tabs.widget(index)
-            if (isinstance(widget, QuerySessionTab) and widget.current_file
-                    and (widget.current_file == deleted_path
-                         or widget.current_file.startswith(deleted_path + os.sep))):
-                self.session_tabs.removeTab(index)
+        for collection in self.collections:
+            for widget in [tab for tab in collection.tabs
+                           if tab.current_file and (tab.current_file == deleted_path
+                                                    or tab.current_file.startswith(deleted_path + os.sep))]:
+                collection.tabs.remove(widget)
+                if self.session_tabs.indexOf(widget) >= 0:
+                    self.session_tabs.removeTab(self.session_tabs.indexOf(widget))
                 widget.deleteLater()
         if not self.session_tabs_list():
             self._new_session_tab()
@@ -4795,7 +4978,7 @@ class CloudSqlOpsApp(QMainWindow):
 
     def _sync_open_path_after_rename(self, old_path, new_path):
         """Actualiza las pestañas abiertas y pendientes si vivían en la ruta renombrada."""
-        for tab in self.session_tabs_list():
+        for tab in self.all_session_tabs():
             if tab.current_file:
                 if tab.current_file == old_path:
                     tab.current_file = new_path
@@ -4816,7 +4999,7 @@ class CloudSqlOpsApp(QMainWindow):
                 tab._dirty_files = fixed
 
     def clean_capture_files(self):
-        if any(tab.is_busy() for tab in self.session_tabs_list()):
+        if any(tab.is_busy() for tab in self.all_session_tabs()):
             message = "Espera a que terminen las operaciones antes de limpiar capturas."
             self.settings_status.setText(message)
             self.log_message(message)
@@ -4834,7 +5017,7 @@ class CloudSqlOpsApp(QMainWindow):
         self.settings_status.setText("Limpiando capturas...")
 
         def cleaned(result):
-            for tab in self.session_tabs_list():
+            for tab in self.all_session_tabs():
                 if tab._disk_path and not Path(tab._disk_path).exists():
                     tab.clear_results()
                 tab._history_generation += 1
@@ -4852,10 +5035,15 @@ class CloudSqlOpsApp(QMainWindow):
                                    cleaned, 60000)
 
     def closeEvent(self, event):
-        busy = [tab for tab in self.session_tabs_list() if tab.is_busy()]
+        busy = [tab for tab in self.all_session_tabs() if tab.is_busy()]
         if busy:
             tab = busy[0]
-            self.session_tabs.setCurrentWidget(tab)
+            for collection in self.collections:
+                if tab in collection.tabs and collection is not self.active_collection:
+                    self._show_collection(collection)
+                    break
+            if self.session_tabs.indexOf(tab) >= 0:
+                self.session_tabs.setCurrentWidget(tab)
             if tab.query_process is not None:
                 tab._close_after_query = True
                 tab.cancel_query()
