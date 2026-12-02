@@ -186,7 +186,7 @@ class ExportWiringTests(AppMessagesPanelTests):
 
         with patch.object(app_module.QFileDialog, "getSaveFileName",
                            return_value=("/tmp/todo_test.csv", "CSV (*.csv)")), \
-             patch.object(self.window, "start_sql_task", side_effect=fake_task):
+             patch.object(self.window.active_tab(), "start_sql_task", side_effect=fake_task):
             try:
                 self.window.export_full("csv")
             finally:
@@ -220,7 +220,7 @@ class ExportWiringTests(AppMessagesPanelTests):
 
         with patch.object(app_module.QFileDialog, "getSaveFileName",
                            return_value=("/tmp/b_test.zip", "ZIP (*.zip)")), \
-             patch.object(self.window, "start_document_worker", side_effect=fake_document):
+             patch.object(self.window.active_tab(), "start_document_worker", side_effect=fake_document):
             try:
                 self.window.export_bundle()
             finally:

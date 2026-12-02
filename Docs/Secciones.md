@@ -8,19 +8,33 @@ entre nosotros. Nombres de código entre comillas simples.
 ```text
 ===================== SQLPlanLab =====================
 [S0] Pestañas: [Query Editor] [Audit Log] [Settings]
-+----------+---------------+-------------------+------------+
-| S1       | S2            | S3 Barra editor   | S9 ETAPAS  |
-| PROYEC-  | BASE DE       | S4 Buscar (oculto)| mensajes + |
-| TOS      | DATOS         | S5 Panel ejecución| historial  |
-| filtro,  | botón +       +-------------------+ EJECUCIONES|
-| ⤢ ⤡ ⇔,  | etiqueta      | S6 Barra result.  | [»]        |
-| árbol,   | conexión,     | S7 Zona result.   |            |
-| +Carpeta | filtro,       | S8 Aviso          |            |
-| +Archivo | orden/grupo,  |                   |            |
-| SQL      | árbol         |                   |            |
-+----------+---------------+-------------------+------------+
++----------+---------------+--------------------------------------+
+| S1       | S2            | Pestañas de sesión: [script1] [a.sql] [+] |
+| PROYEC-  | BASE DE       +-------------------+----------------+ |
+| TOS      | DATOS         | S3 Barra editor   | S9 ETAPAS      | |
+| filtro,  | botón +       | S4 Buscar (oculto)| mensajes +     | |
+| ⤢ ⤡ ⇔,  | etiqueta      | S5 Panel ejecución| historial      | |
+| árbol,   | conexión,     +-------------------+----------------+ |
+| +Carpeta | filtro,       | S6 Barra result.  | EJECUCIONES [»]| |
+| +Archivo | orden/grupo,  | S7 Zona result.   |                | |
+| SQL      | árbol         | S8 Aviso          |                | |
++----------+---------------+--------------------------------------+
 Barra de estado: conexión actual
 ```
+
+Cada pestaña (`script1`, `script2`, ... para scripts en memoria, o el
+nombre del `.sql` abierto) es una sesión independiente con su propio
+`S3–S9`: editor, resultados, pestaña `SQL`, etapas y panel de
+ejecuciones. Se puede ejecutar en una pestaña mientras se edita en
+otra; cada una tiene su propio proceso de consulta. El `+` crea una
+pestaña nueva, la `×` la cierra (pide confirmación si hay script sin
+guardar y bloquea el cierre con una operación en curso). Doble clic
+en un `.sql` del árbol lo abre en pestaña nueva (o enfoca la suya si
+ya estaba abierto), salvo que la pestaña actual esté intacta (sin
+ejecutar ni modificar): en ese caso se reutiliza y el archivo la
+reemplaza. Si está en ejecución (`▶` en el título) o modificada
+(`●` en el título), se abre pestaña nueva y la actual conserva su
+marca.
 
 El área `Query Editor` es un divisor horizontal de 4 columnas: `S1 | S2 |
 S3–S8 | S9`. `S3–S8` es a su vez un divisor vertical (editor arriba,
@@ -34,7 +48,8 @@ cronómetro de `S3` también lo muestra/oculta al hacer clic.
   (tabla Timestamp/Usuario/Servidor/Base de datos/Query/Estado/
   Duración/Filas), `⚙️ Settings` (límites, timeouts, limpieza de
   capturas). A la izquierda de las pestañas, con un espacio, los
-  botones `S1` `S2` `S9` (muestran/ocultan esas secciones).
+  botones `S1` `S2` `S9` (muestran/ocultan esas secciones) y `⛶`
+  (maximiza el editor de la pestaña activa).
 - Barra de estado inferior con la conexión activa.
 
 ## S1 — Panel PROYECTOS
@@ -64,7 +79,14 @@ De izquierda a derecha: `▶ RUN` (ejecuta la selección o todo),
 `📋 PLAN` con menú (estimado sin ejecutar / real con estadísticas),
 `Cancelar`, separador, `Format`, `Buscar`, `Analizar`, menú `Más`
 (`Cargar a disco...`, `Abrir captura de disco...`, `Validate`,
-`Clear Query`, `Mostrar ejecuciones`), separador y `⛶` (maximiza
+`Clear Query`, `Mostrar ejecuciones`), separador, `Guardar`
+(guarda en el archivo actual o, si es script nuevo, en un proyecto
+o en disco como `.sql`; `Cmd+S`), check `Auto` (auto-guardado de
+la pestaña: los archivos de proyecto lo traen activado, los de
+disco apagado por defecto y no se guardan solos hasta activarlo;
+ambos en verde como grupo, `Auto` en verde sólido cuando está
+activo)
+y `⛶` (maximiza
 el editor: oculta `S1`, `S2` y `S9`, y al salir restaura lo que
 había), aviso `⚠️` (autorizar modo protegido, oculto por defecto),
 `🛡️/🔓` modo protegido, cronómetro (clic = mostrar/ocultar `S9`),

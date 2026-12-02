@@ -22,6 +22,15 @@ CAPTURES_DIRECTORY = Path(__file__).resolve().parent / "captures"
 APP_ICON_PATH = Path(__file__).resolve().parent / "Docs" / "IMG" / "logo.png"
 MAX_APP_MESSAGES = 300
 
+# Atributos que la app delega a la pestaña de sesión activa (fachada para
+# compatibilidad y para que cada pestaña conserve su propio estado).
+TAB_ATTRS = frozenset({
+    "current_file", "_dirty_files", "_last_duration", "_query_started",
+    "results_mode", "_result_search",
+    "_disk_path", "_disk_rows", "_disk_start", "_disk_end",
+    "_result_sets", "_result_context", "_history_generation",
+})
+
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
     QTabWidget, QSplitter, QListWidget, QListWidgetItem, QTextEdit, QPlainTextEdit,
@@ -1174,23 +1183,56 @@ class ElapsedLabel(ClickableLabel):
         self.setText(f"> {self._verbose()}" if self._hover else self._compact())
 
 
-class CloudSqlOpsApp(QMainWindow):
-    """Main application window"""
-    
-    def __init__(self):
+def create_compact_toolbar(title):
+    toolbar = QToolBar(title)
+    toolbar.setMovable(False)
+    toolbar.setFloatable(False)
+    toolbar.setIconSize(QSize(14, 14))
+    toolbar.setStyleSheet("""
+        QToolBar { spacing: 2px; padding: 1px; border: 0; }
+        QToolButton, QPushButton { padding: 3px 6px; border: 0;
+                                  border-radius: 2px; font-size: 11px; }
+        QToolButton:hover, QPushButton:hover { background: #505050; color: white; }
+        QToolButton:checked { background: #0078d4; color: white; }
+        QLineEdit { padding: 2px 4px; font-size: 11px; }
+    """)
+    return toolbar
+
+
+def add_toolbar_spacer(toolbar):
+    spacer = QWidget()
+    spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+    toolbar.addWidget(spacer)
+
+
+def add_toolbar_menu(toolbar, text, menu):
+    button = QToolButton(toolbar)
+    button.setText(text)
+    button.setMenu(menu)
+    button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+    toolbar.addWidget(button)
+    return button
+
+
+def bind_shortcut(widget, key, callback):
+    sequence = QKeySequence(key)
+    shortcut = QShortcut(sequence, widget)
+    shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+    shortcut.activated.connect(callback)
+
+
+class QuerySessionTab(QWidget):
+    """Una sesion de trabajo: editor (S3-S5) + resultados (S6-S8) + historial (S9).
+
+    Cada pestana es independiente: su propio SQL, ejecuciones, resultados,
+    capturas y panel de historial. Los servicios globales (conexion, arboles,
+    configuracion, auditoria) viven en la app y se alcanzan por ``self._app``.
+    """
+    def __init__(self, app):
         super().__init__()
-        self.setWindowTitle("SQLPlanLab - Azure SQL Query Manager")
-        self.setGeometry(100, 100, 1800, 1000)
-        if APP_ICON_PATH.exists():
-            self.setWindowIcon(QIcon(str(APP_ICON_PATH)))
-        
-        # Initialize backend managers
-        self.config = ConfigManager()
-        self.cache = CacheManager()
-        self.audit = AuditLogger()
-        
-        # Track current connection
-        self.current_connection = None
+        self._app = app
+        self.tab_name = ""
+        self._autosave_enabled = False
         self.results_mode = "table"
         self.current_file = None
         self.file_position_cache = {}
@@ -1202,6 +1244,8 @@ class CloudSqlOpsApp(QMainWindow):
         self.page_process = None
         self.history_process = None
         self.cleanup_process = None
+        self._close_after_document = False
+        self._close_after_query = False
         self._history_generation = 0
         self._history_source_key = None
         self._disk_path = None
@@ -1229,87 +1273,540 @@ class CloudSqlOpsApp(QMainWindow):
         self._stages_total_start = None
         self._stages_total_end = None
         self._stage_outcome = None
-        self._projects_width = PROJECTS_BASE_WIDTH
-        self._database_width = 220
-        self._editor_maximized = False
-        self._maximized_memory = {}
+        self._elapsed_color_index = 0
+        self._elapsed_last_second = -1
         self.elapsed_timer = QTimer(self)
         self.elapsed_timer.setInterval(200)
         self.elapsed_timer.timeout.connect(self.update_elapsed_time)
-        
-        # Setup UI
-        self.setup_ui()
-        self.setup_auto_save()
-        self.show_connection_dialog()
-    
-    def setup_ui(self):
-        """Setup the main UI"""
-        # Central widget
-        central = QWidget()
-        self.setCentralWidget(central)
-        layout = QVBoxLayout(central)
-        layout.setContentsMargins(0, 0, 0, 0)
-        
-        # Create tabs
-        self.tabs = QTabWidget()
-        
-        # Tab 1: Query Editor (main workspace)
-        self.tabs.addTab(self.create_editor_tab(), "📄 Query Editor")
+        self._build_ui()
 
-        # Botones S1/S2/S9 junto a la pestaña Query Editor (esquina superior izquierda)
-        tabs_corner = QWidget()
-        corner_layout = QHBoxLayout(tabs_corner)
-        corner_layout.setContentsMargins(2, 0, 10, 0)
-        corner_layout.setSpacing(3)
-        self.panel_s1_toggle = QToolButton(tabs_corner)
-        self.panel_s1_toggle.setText("S1")
-        self.panel_s1_toggle.setCheckable(True)
-        self.panel_s1_toggle.setChecked(True)
-        self.panel_s1_toggle.setToolTip("Mostrar / ocultar panel de proyectos (S1)")
-        self.panel_s1_toggle.toggled.connect(self.set_projects_visible)
-        corner_layout.addWidget(self.panel_s1_toggle)
-        self.panel_s2_toggle = QToolButton(tabs_corner)
-        self.panel_s2_toggle.setText("S2")
-        self.panel_s2_toggle.setCheckable(True)
-        self.panel_s2_toggle.setChecked(True)
-        self.panel_s2_toggle.setToolTip("Mostrar / ocultar panel de base de datos (S2)")
-        self.panel_s2_toggle.toggled.connect(self.set_database_visible)
-        corner_layout.addWidget(self.panel_s2_toggle)
-        self.panel_s9_toggle = QToolButton(tabs_corner)
-        self.panel_s9_toggle.setText("S9")
-        self.panel_s9_toggle.setCheckable(True)
-        self.panel_s9_toggle.setChecked(True)
-        self.panel_s9_toggle.setToolTip("Mostrar / ocultar panel de ejecuciones (S9)")
-        self.panel_s9_toggle.toggled.connect(
-            lambda checked: self.history_toggle.setChecked(checked))
-        corner_layout.addWidget(self.panel_s9_toggle)
-        self.tabs.setCornerWidget(tabs_corner, Qt.Corner.TopLeftCorner)
-        self.history_toggle.toggled.connect(lambda _checked: self._sync_panel_toggles())
-        self._sync_panel_toggles()
+    @property
+    def current_connection(self):
+        return self._app.current_connection
 
-        # Tab 2: Audit Log
-        self.tabs.addTab(self.create_audit_tab(), "📋 Audit Log")
+    @property
+    def config(self):
+        return self._app.config
+
+    @property
+    def audit(self):
+        return self._app.audit
+
+    def is_busy(self):
+        """True si hay una consulta o lectura auxiliar en curso."""
+        return any(process is not None for process in (
+            self.query_process, self.page_process, self.export_process,
+            self.history_process, self.editor_process, self.cleanup_process))
+
+    def is_modified(self):
+        """True si el SQL fue editado sin guardar (o el script en memoria no está vacío)."""
+        if self.current_file:
+            return self.current_file in self._dirty_files
+        return bool(self.query_editor.toPlainText().strip())
+
+    def is_reusable(self):
+        """Una pestaña se reutiliza si no ejecuta nada ni fue modificada."""
+        return not self.is_busy() and not self.is_modified()
+
+    def _refresh_title(self):
+        """Título con marca: ▶ en ejecución, ● modificado sin guardar."""
+        if self.is_busy():
+            suffix = " ▶"
+        elif self.is_modified():
+            suffix = " ●"
+        else:
+            suffix = ""
+        index = self._app.session_tabs.indexOf(self)
+        if index >= 0:
+            self._app.session_tabs.setTabText(index, self.tab_name + suffix)
+
+    def load_file_into_tab(self, file_path):
+        """Cargar un SQL en esta misma pestaña (reutilización)."""
+        target = str(Path(file_path))
+        with open(target, 'r', encoding='utf-8') as handle:
+            content = handle.read()
+        self.current_file = target
+        self.query_editor.setPlainText(content)
+        if target in self._dirty_files:
+            self._dirty_files.remove(target)
+        self.tab_name = Path(target).name
+        self._apply_autosave_default()
+        self._refresh_title()
+        self._app._refresh_window_title()
+        self.log_message(f"📄 Abierto: {Path(target).parent.name}/{Path(target).name}")
+        self.refresh_capture_history()
+
+    def _build_ui(self):
+        # ===== QUERY EDITOR SECTION =====
+        editor_section = QWidget()
+        editor_layout = QVBoxLayout(editor_section)
+        editor_layout.setContentsMargins(0, 0, 0, 0)
+        editor_layout.setSpacing(0)
+
+        self.editor_toolbar = create_compact_toolbar("SQL")
+        self.execute_btn = QPushButton("▶ RUN")
+        self.execute_btn.setToolTip("Ejecutar script completo (Cmd+Enter)")
+        self.execute_btn.clicked.connect(self.execute_query)
+        self.editor_toolbar.addWidget(self.execute_btn)
+        self.plan_btn = QPushButton("📋 PLAN")
+        self.plan_btn.setToolTip("Plan estimado sin ejecutar (clic) · Plan real con estadísticas (▼)")
+        self.plan_btn.clicked.connect(lambda: self.execute_plan("estimated"))
+        plan_menu = QMenu(self)
+        plan_menu.addAction("Plan estimado (sin ejecutar la consulta)",
+                            lambda: self.execute_plan("estimated"))
+        plan_menu.addAction("Plan real + estadísticas (ejecuta la consulta)",
+                            lambda: self.execute_plan("actual"))
+        self.plan_btn.setMenu(plan_menu)
+        self.editor_toolbar.addWidget(self.plan_btn)
+        self.cancel_btn = QPushButton("Cancelar")
+        self.cancel_btn.setEnabled(False)
+        self.cancel_btn.clicked.connect(self.cancel_query)
+        self.editor_toolbar.addWidget(self.cancel_btn)
+        self.editor_toolbar.addSeparator()
+        self.editor_toolbar.addAction("Format", self.format_query)
+        self.editor_toolbar.addAction("Buscar", self.open_editor_search)
+        self.editor_toolbar.addAction("Analizar", self.analyze_current_query)
+        editor_menu = QMenu(self)
+        editor_menu.addAction("Cargar a disco...", self.capture_query_to_disk)
+        editor_menu.addAction("Abrir captura de disco...", self.open_disk_capture)
+        editor_menu.addAction("Validate", self.validate_query)
+        editor_menu.addAction("Clear Query", self.clear_query)
+        self.history_toggle = editor_menu.addAction("Mostrar ejecuciones")
+        self.history_toggle.setCheckable(True)
+        self.history_toggle.setChecked(True)
+        self.history_toggle.toggled.connect(self.set_history_visible)
+        add_toolbar_menu(self.editor_toolbar, "Más", editor_menu)
+        self.editor_toolbar.addSeparator()
+        self.save_btn = QPushButton("Guardar")
+        self.save_btn.setToolTip("Guardar el script (Cmd+S): en el archivo actual, en un proyecto o en disco")
+        self.save_btn.clicked.connect(self.save_script)
+        self.save_btn.setStyleSheet(
+            "QPushButton { background: #e8f5e9; border: 1px solid #2e7d32; "
+            "border-radius: 4px; color: #1b5e20; font-weight: bold; padding: 4px 10px; } "
+            "QPushButton:hover { background: #c8e6c9; } "
+            "QPushButton:pressed { background: #a5d6a7; }")
+        self.editor_toolbar.addWidget(self.save_btn)
+        self.autosave_toggle = QToolButton()
+        self.autosave_toggle.setText("Auto")
+        self.autosave_toggle.setCheckable(True)
+        self.autosave_toggle.setChecked(False)
+        self.autosave_toggle.setToolTip("Auto-guardado de este script (por defecto apagado fuera de proyectos)")
+        self.autosave_toggle.toggled.connect(self.set_autosave_enabled)
+        self.autosave_toggle.setStyleSheet(
+            "QToolButton { background: #e8f5e9; border: 1px solid #2e7d32; "
+            "border-radius: 4px; color: #1b5e20; padding: 4px 8px; } "
+            "QToolButton:hover { background: #c8e6c9; } "
+            "QToolButton:checked { background: #2e7d32; color: #ffffff; font-weight: bold; }")
+        self.editor_toolbar.addWidget(self.autosave_toggle)
+        bind_shortcut(self, QKeySequence.StandardKey.Save, self.save_script)
+        self.protected_warning_button = QToolButton()
+        self.protected_warning_button.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxWarning))
+        self.protected_warning_button.setToolTip(
+            "Modo protegido: sin captura ni historial. Pulsa para autorizar la ejecución.")
+        self.protected_warning_button.setAccessibleName("Advertencia de ejecucion protegida")
+        self.protected_warning_button.clicked.connect(self.authorize_protected_script)
+        self.protected_warning_action = self.editor_toolbar.addWidget(self.protected_warning_button)
+        self.protected_warning_action.setVisible(False)
+        stored_mode = self.config.get("settings.protected_mode", True)
+        self.protected_enabled = stored_mode if isinstance(stored_mode, bool) else True
+        self.protected_toggle = QToolButton()
+        self.protected_toggle.setCheckable(True)
+        self.protected_toggle.setChecked(self.protected_enabled)
+        self.protected_toggle.toggled.connect(self.set_protected_enabled)
+        self._refresh_protected_toggle()
+        self.editor_toolbar.addWidget(self.protected_toggle)
+        add_toolbar_spacer(self.editor_toolbar)
+        self.elapsed_label = ElapsedLabel()
+        elapsed_font = QFont("Monaco", 14)
+        elapsed_font.setBold(True)
+        self.elapsed_label.setFont(elapsed_font)
+        self.elapsed_label.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.elapsed_label.setToolTip("Clic para mostrar/ocultar el panel de ejecuciones")
+        self.elapsed_label.clicked.connect(self.toggle_history_from_elapsed)
+        self._elapsed_color_index = 0
+        self._elapsed_last_second = -1
+        self._set_elapsed_frame("#9e9e9e")
+        self.editor_toolbar.addWidget(self.elapsed_label)
+        self.policy_label = QLabel()
+        self.policy_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        self.editor_toolbar.addWidget(self.policy_label)
+        self.loading_label = QLabel("⏳")
+        self.loading_label.setStyleSheet("color: #FF9800; font-size: 14px;")
+        self.loading_label.setVisible(False)
+        self.editor_toolbar.addWidget(self.loading_label)
+        self.metadata_label = QLabel("Cargando objetos...")
+        self.metadata_label.setVisible(False)
+        self.editor_toolbar.addWidget(self.metadata_label)
+        editor_layout.addWidget(self.editor_toolbar)
+
+        self.editor_find_panel = QWidget()
+        find_panel_layout = QVBoxLayout(self.editor_find_panel)
+        find_panel_layout.setContentsMargins(0, 0, 0, 0)
+        find_panel_layout.setSpacing(0)
+        find_row = QWidget()
+        find_layout = QHBoxLayout(find_row)
+        find_layout.setContentsMargins(4, 2, 4, 2)
+        self.replace_toggle_btn = QToolButton()
+        self.replace_toggle_btn.setText(">")
+        self.replace_toggle_btn.setToolTip("Mostrar reemplazar")
+        self.replace_toggle_btn.clicked.connect(self.toggle_replace_row)
+        find_layout.addWidget(self.replace_toggle_btn)
+        self.editor_find_input = QLineEdit()
+        self.editor_find_input.setPlaceholderText("Buscar en SQL...")
+        self.editor_find_input.setClearButtonEnabled(True)
+        find_layout.addWidget(self.editor_find_input, 1)
+        self.editor_find_status = QLabel()
+        find_layout.addWidget(self.editor_find_status)
+        for label, callback in (
+            ("↑", lambda: self.find_in_editor(True)),
+            ("↓", self.find_in_editor),
+            ("×", self.close_editor_search),
+        ):
+            button = QToolButton()
+            button.setText(label)
+            button.setToolTip({"↑": "Anterior (Shift+Enter)", "↓": "Siguiente (Enter)",
+                               "×": "Cerrar búsqueda (Esc)"}[label])
+            button.clicked.connect(lambda checked=False, callback=callback: callback())
+            find_layout.addWidget(button)
+        find_panel_layout.addWidget(find_row)
+        self.editor_replace_row = QWidget()
+        replace_layout = QHBoxLayout(self.editor_replace_row)
+        replace_layout.setContentsMargins(4, 2, 4, 2)
+        replace_label = QLabel("Reemplazar:")
+        replace_layout.addWidget(replace_label)
+        self.editor_replace_input = QLineEdit()
+        self.editor_replace_input.setPlaceholderText("Reemplazo...")
+        self.editor_replace_input.setClearButtonEnabled(True)
+        replace_layout.addWidget(self.editor_replace_input, 1)
+        self.replace_one_btn = QPushButton("Reemplazar")
+        self.replace_one_btn.setToolTip("Reemplaza la coincidencia actual y pasa a la siguiente")
+        self.replace_one_btn.clicked.connect(self.replace_current_in_editor)
+        replace_layout.addWidget(self.replace_one_btn)
+        self.replace_all_btn = QPushButton("Todo")
+        self.replace_all_btn.setToolTip("Reemplaza todas las coincidencias")
+        self.replace_all_btn.clicked.connect(self.replace_all_in_editor)
+        replace_layout.addWidget(self.replace_all_btn)
+        find_panel_layout.addWidget(self.editor_replace_row)
+        self.editor_replace_row.hide()
+        editor_layout.addWidget(self.editor_find_panel)
+        self.editor_find_panel.hide()
         
-        # Tab 3: Settings
-        self.tabs.addTab(self.create_settings_tab(), "⚙️ Settings")
+        self.query_editor = SqlEditor()
+        self.query_editor.setFont(QFont("Monaco", 11))
+        self.query_editor.setStyleSheet("QPlainTextEdit { border: 1px solid #555; background: #1e1e1e; color: #d4d4d4; }")
+        self.query_editor.setPlaceholderText("Enter your SQL query here... (Cmd+Enter to execute)")
+        self.query_editor.textChanged.connect(self.mark_file_dirty)  # Auto-save trigger
+        self.query_editor.textChanged.connect(self._hide_protected_warning)
+        self.query_editor.selectionChanged.connect(self.update_run_scope)
+        editor_layout.addWidget(self.query_editor)
+        self.editor_find_timer = QTimer(self)
+        self.editor_find_timer.setSingleShot(True)
+        self.editor_find_timer.setInterval(200)
+        self.editor_find_timer.timeout.connect(self.find_in_editor)
+        self.editor_find_input.textChanged.connect(lambda text: self.editor_find_timer.start())
+        self.editor_find_input.returnPressed.connect(self.find_in_editor)
+        self.editor_replace_input.returnPressed.connect(self.replace_current_in_editor)
+        self.query_editor.textChanged.connect(self.schedule_editor_search)
+        bind_shortcut(editor_section, QKeySequence.StandardKey.Find, self.open_editor_search)
+        bind_shortcut(self.editor_find_input, "Shift+Return", lambda: self.find_in_editor(True))
+        bind_shortcut(self.editor_find_panel, "Esc", self.close_editor_search)
+        bind_shortcut(editor_section, "Ctrl+Return", self.execute_query)
         
-        layout.addWidget(self.tabs)
+        # ===== RESULTS SECTION =====
+        results_section = QWidget()
+        results_layout = QVBoxLayout(results_section)
+        results_layout.setContentsMargins(0, 0, 0, 0)
+        results_layout.setSpacing(0)
+        self.results_toolbar = create_compact_toolbar("Resultados")
+        self.result_view_actions = QActionGroup(self)
+        for index, title in enumerate(("Results", "Messages", "Log", "Plan")):
+            action = self.results_toolbar.addAction(title)
+            action.setCheckable(True)
+            self.result_view_actions.addAction(action)
+            action.triggered.connect(lambda checked, index=index: self.result_tabs.setCurrentIndex(index))
+        self.result_view_actions.actions()[0].setChecked(True)
+        self.results_toolbar.addSeparator()
+        export_menu = QMenu(self)
+        for kind in ("csv", "json", "xlsx"):
+            export_menu.addAction(f"Vista previa (.{kind})",
+                                 lambda checked=False, kind=kind: self.export_results(kind))
+        sets_menu = QMenu("Por conjunto (vista previa)", self)
+        for kind in ("csv", "json", "xlsx"):
+            sets_menu.addAction(f"Carpeta .{kind}",
+                                lambda checked=False, kind=kind: self.export_sets(kind))
+        export_menu.addMenu(sets_menu)
+        full_menu = QMenu("Todo (completo)", self)
+        for kind in ("csv", "json", "xlsx"):
+            full_menu.addAction(f"Completo .{kind}",
+                                lambda checked=False, kind=kind: self.export_full(kind))
+        export_menu.addMenu(full_menu)
+        export_menu.addSeparator()
+        export_menu.addAction("Paquete completo (.zip)", self.export_bundle)
+        export_menu.addAction("Reporte (.html)", self.export_html_report)
+        add_toolbar_menu(self.results_toolbar, "Download", export_menu)
+        self.copy_button = QToolButton()
+        self.copy_button.setText("Copy")
+        self.copy_button.setToolTip("Copiar la selección (o todo con cabecera si no hay selección)")
+        self.copy_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.copy_button.clicked.connect(lambda checked=False: self.copy_results("auto"))
+        copy_menu = QMenu(self)
+        copy_menu.addAction("Copiar con cabecera",
+                            lambda checked=False: self.copy_results("header"))
+        copy_menu.addAction("Copiar sin cabecera",
+                            lambda checked=False: self.copy_results("plain"))
+        copy_menu.addAction("Copiar todo",
+                            lambda checked=False: self.copy_results("all"))
+        self.copy_button.setMenu(copy_menu)
+        self.results_toolbar.addWidget(self.copy_button)
+        sql_view_action = self.results_toolbar.addAction("SQL")
+        sql_view_action.setCheckable(True)
+        sql_view_action.setToolTip("Ver el SQL enviado al servidor para el resultado actual (solo lectura)")
+        self.result_view_actions.addAction(sql_view_action)
+        sql_view_action.triggered.connect(lambda checked=False: self.result_tabs.setCurrentIndex(4))
+        self.count_btn = self.results_toolbar.addAction("Total...", self.count_results)
+        self.count_btn.setToolTip("Calcular total con una consulta independiente")
+        self.count_btn.setEnabled(False)
+        self.results_toolbar.addAction("Limpiar", self.clear_results)
+        self.disk_previous = self.results_toolbar.addAction("◀", self.previous_disk_page)
+        self.disk_previous.setToolTip("Pagina anterior de la captura en disco")
+        self.disk_page_spin = QSpinBox()
+        self.disk_page_spin.setRange(1, 1)
+        self.disk_page_spin.setPrefix("Pag. ")
+        self.disk_page_spin.setKeyboardTracking(False)
+        self.disk_page_spin.setToolTip("Escribe la pagina y pulsa Enter para ir directamente")
+        self.disk_page_spin.setFixedWidth(125)
+        self.disk_page_action = self.results_toolbar.addWidget(self.disk_page_spin)
+        self.disk_page_spin.editingFinished.connect(self.go_to_disk_page)
+        self.disk_page_total = QLabel("/ 1")
+        self.disk_total_action = self.results_toolbar.addWidget(self.disk_page_total)
+        self.disk_next = self.results_toolbar.addAction("▶", self.next_disk_page)
+        self.disk_next.setToolTip("Pagina siguiente de la captura en disco")
+        self.disk_page_size = QSpinBox()
+        self.disk_page_size.setRange(1, 10000)
+        self.disk_page_size.setValue(500)
+        self.disk_page_size.setPrefix("Filas: ")
+        self.disk_page_size.setKeyboardTracking(False)
+        self.disk_page_size.setToolTip(
+            "Registros solicitados por pagina (1-10000). "
+            "Siempre se mantienen los limites de 50.000 celdas y 8 MiB.")
+        self.disk_size_action = self.results_toolbar.addWidget(self.disk_page_size)
+        self.disk_page_size.editingFinished.connect(self.change_disk_page_size)
+        self._disk_effective_page_size = 500
+        self._disk_requested_page_size = 500
+        self.disk_refresh = self.results_toolbar.addAction("Actualizar", lambda: self.refresh_disk_page())
+        for action in (self.disk_previous, self.disk_next, self.disk_refresh,
+                       self.disk_page_action, self.disk_total_action, self.disk_size_action):
+            action.setVisible(False)
+        add_toolbar_spacer(self.results_toolbar)
+        self.results_find_input = QLineEdit()
+        self.results_find_input.setPlaceholderText("Buscar en resultados...")
+        self.results_find_input.setToolTip("Búsqueda literal en la grilla seleccionada; solo filas cargadas")
+        self.results_find_input.setFixedWidth(165)
+        self.results_find_input.setClearButtonEnabled(True)
+        self.results_toolbar.addWidget(self.results_find_input)
+        self.results_find_previous = self.results_toolbar.addAction("↑", lambda: self.search_results(True))
+        self.results_find_previous.setToolTip("Coincidencia anterior")
+        self.results_find_next = self.results_toolbar.addAction("↓", self.search_results)
+        self.results_find_next.setToolTip("Coincidencia siguiente")
+        self.results_find_status = QLabel()
+        self.results_find_status.setMinimumWidth(85)
+        self.results_toolbar.addWidget(self.results_find_status)
+        results_layout.addWidget(self.results_toolbar)
+        self.results_find_timer = QTimer(self)
+        self.results_find_timer.setSingleShot(True)
+        self.results_find_timer.setInterval(200)
+        self.results_find_timer.timeout.connect(lambda: self.search_results(reset=True))
+        self.results_scan_timer = QTimer(self)
+        self.results_scan_timer.setSingleShot(True)
+        self.results_scan_timer.timeout.connect(self.scan_result_search)
+        self._result_search = None
+        self.results_find_input.textChanged.connect(self.schedule_result_search)
+        self.results_find_input.returnPressed.connect(self.search_results)
+        bind_shortcut(self.results_find_input, "Shift+Return", lambda: self.search_results(True))
+        bind_shortcut(results_section, QKeySequence.StandardKey.Find,
+                           self.results_find_input.setFocus)
+
+        self.results_notice = QLabel("Vista previa: maximo 1.000 filas y 8 MiB.")
+        self.results_notice.setWordWrap(True)
+        self.results_notice.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        self.results_notice.setStyleSheet("QLabel { padding: 2px 4px; font-size: 11px; }")
+        self.result_tabs = QTabWidget()
+        self.result_tabs.setDocumentMode(True)
+        self.result_tabs.tabBar().hide()
+        self.result_grids = QTabWidget()
+        self.result_grids.setDocumentMode(True)
+        self.result_grids.tabBar().hide()
+        self.result_tabs.addTab(self.result_grids, "Results")
+        self.result_grids.currentChanged.connect(self.activate_result)
+        self.results_table, self.results_model = self.create_result_grid([], [])
+        self.result_grids.addTab(self.results_table, "Result 1")
+        results_layout.addWidget(self.result_tabs, 1)
         
-        # Status bar
-        self.status_label = self.statusBar()
-        self.update_status()
-    
-    def setup_auto_save(self):
-        """Configurar auto-guardado de archivos .sql cada 5 segundos"""
-        self.auto_save_timer = QTimer()
-        self.auto_save_timer.timeout.connect(self.perform_auto_save)
-        self.auto_save_timer.start(5000)  # 5 segundos
-    
+        # Results text
+        self.results_text = QTextEdit()
+        self.results_text.setReadOnly(True)
+        self.results_text.setFont(QFont("Monaco", 10))
+        self.results_text.setStyleSheet("QTextEdit { border: 1px solid #ccc; }")
+        self.result_tabs.addTab(self.results_text, "Messages")
+        
+        results_layout.addWidget(self.results_notice)
+        
+        # ===== RESIZABLE SPLITTER: EDITOR vs RESULTS =====
+        vertical_splitter = QSplitter(Qt.Orientation.Vertical)
+        vertical_splitter.addWidget(editor_section)
+        vertical_splitter.addWidget(results_section)
+        vertical_splitter.setSizes([280, 420])
+        vertical_splitter.setCollapsible(0, False)
+        vertical_splitter.setCollapsible(1, False)
+        
+        
+        # Messages log
+        self.messages_log = QTextEdit()
+        self.messages_log.setReadOnly(True)
+        self.messages_log.document().setMaximumBlockCount(1000)
+        self.messages_log.setFont(QFont("Monaco", 9))
+        self.messages_log.setStyleSheet("QTextEdit { border: 1px solid #1976d2; background-color: #e3f2fd; color: #0d47a1; font-weight: bold; padding: 5px; }")
+        self.result_tabs.addTab(self.messages_log, "Log")
+        self.plan_widget = PlanWidget()
+        self.result_tabs.addTab(self.plan_widget, "Plan")
+        self.executed_sql_tab = QWidget()
+        sql_tab_layout = QVBoxLayout(self.executed_sql_tab)
+        sql_tab_layout.setContentsMargins(0, 0, 0, 0)
+        sql_tab_layout.setSpacing(0)
+        self.executed_sql_view = QPlainTextEdit()
+        self.executed_sql_view.setReadOnly(True)
+        self.executed_sql_view.setFont(QFont("Monaco", 10))
+        self.executed_sql_view.setStyleSheet("QPlainTextEdit { border: 1px solid #ccc; }")
+        self.executed_sql_view.setPlaceholderText(
+            "Sin SQL ejecutado. Ejecuta una consulta para ver aquí lo enviado al servidor.")
+        sql_tab_layout.addWidget(self.executed_sql_view, 1)
+        sql_footer = QWidget()
+        sql_footer_layout = QHBoxLayout(sql_footer)
+        sql_footer_layout.setContentsMargins(4, 4, 4, 4)
+        self.executed_sql_info = QLabel("Sin SQL ejecutado.")
+        self.executed_sql_info.setWordWrap(True)
+        self.executed_sql_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        self.executed_sql_info.setStyleSheet("QLabel { padding: 2px 4px; font-size: 11px; }")
+        sql_footer_layout.addWidget(self.executed_sql_info, 1)
+        self.executed_sql_copy_btn = QPushButton("Copiar SQL")
+        self.executed_sql_copy_btn.setToolTip("Copiar al portapapeles el SQL mostrado (solo lectura)")
+        self.executed_sql_copy_btn.clicked.connect(self.copy_executed_sql)
+        sql_footer_layout.addWidget(self.executed_sql_copy_btn)
+        self.goto_origin_btn = QPushButton("Ir a origen")
+        self.goto_origin_btn.setToolTip("Abrir en el panel de ejecución el archivo del que salió este SQL")
+        self.goto_origin_btn.clicked.connect(self.goto_sql_origin)
+        sql_footer_layout.addWidget(self.goto_origin_btn)
+        sql_tab_layout.addWidget(sql_footer)
+        self.result_tabs.addTab(self.executed_sql_tab, "SQL")
+        self.result_tabs.currentChanged.connect(self.on_result_view_changed)
+        self._app.database_tree.loadingChanged.connect(self.metadata_label.setVisible)
+        self._app.database_tree.message.connect(self.log_message)
+        self.history_panel = QWidget()
+        self.history_panel.setMinimumWidth(0)
+        self.history_panel.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        history_layout = QVBoxLayout(self.history_panel)
+        history_layout.setContentsMargins(5, 5, 5, 5)
+        stages_heading = QHBoxLayout()
+        stages_heading.addWidget(QLabel("ETAPAS"))
+        self.stages_total = QLabel("Sin ejecución.")
+        self.stages_total.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        stages_heading.addWidget(self.stages_total, 1)
+        history_layout.addLayout(stages_heading)
+        self.stages_row = QHBoxLayout()
+        self.stages_row.setContentsMargins(0, 0, 0, 0)
+        self.stages_row.setSpacing(0)
+        self.stage_chips = []
+        for definition in self.STAGE_DEFS:
+            chip = QLabel()
+            chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            chip.setWordWrap(True)
+            chip.setMinimumWidth(40)
+            self.stages_row.addWidget(chip, 1)
+            self.stage_chips.append(chip)
+        history_layout.addLayout(self.stages_row)
+        messages_heading = QHBoxLayout()
+        messages_heading.addWidget(QLabel("MENSAJES SISTEMA"))
+        clear_messages_btn = QPushButton("Limpiar")
+        clear_messages_btn.setToolTip("Limpiar la lista de mensajes del sistema")
+        clear_messages_btn.clicked.connect(self.clear_app_messages)
+        messages_heading.addWidget(clear_messages_btn)
+        history_layout.addLayout(messages_heading)
+        self.app_messages_list = QListWidget()
+        self.app_messages_list.setToolTip("Mensajes del sistema en orden de aparición")
+        history_layout.addWidget(self.app_messages_list, 1)
+        history_layout.addWidget(QLabel("EJECUCIONES"))
+        self.history_source = QLabel("Sin archivo SQL (sesion libre)")
+        self.history_source.setWordWrap(True)
+        history_layout.addWidget(self.history_source)
+        self.execution_list = QListWidget()
+        self.execution_list.itemDoubleClicked.connect(self.open_history_capture)
+        self.execution_list.currentItemChanged.connect(self.show_history_metadata)
+        history_layout.addWidget(self.execution_list, 1)
+        self.execution_metadata = QLabel("Solo capturas a disco. Doble clic para cargar resultados.")
+        self.execution_metadata.setWordWrap(True)
+        self.execution_metadata.setTextFormat(Qt.TextFormat.PlainText)
+        self.execution_metadata.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        history_layout.addWidget(self.execution_metadata)
+        refresh_history = QPushButton("Actualizar historial")
+        refresh_history.clicked.connect(self.refresh_capture_history)
+        history_layout.addWidget(refresh_history)
+        self.content_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.content_splitter.addWidget(vertical_splitter)
+        self.content_splitter.addWidget(self.history_panel)
+        self.content_splitter.setHandleWidth(7)
+        self.content_splitter.setCollapsible(0, False)
+        self.content_splitter.setCollapsible(1, True)
+        self.content_splitter.setStretchFactor(0, 1)
+        self.content_splitter.setSizes([1050, 250])
+        self._history_panel_width = 250
+        self.content_splitter.splitterMoved.connect(self.sync_history_visibility)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(5, 5, 5, 5)
+        layout.addWidget(self.content_splitter)
+        self.update_run_scope()
+        self._render_stages()
+        QTimer.singleShot(0, self.refresh_capture_history)
     def mark_file_dirty(self):
         """Marcar archivo como modificado y guardar posición"""
         if self.current_file and self.current_file not in self._dirty_files:
             self._dirty_files.append(self.current_file)
+            self._refresh_title()
+        elif not self.current_file:
+            self._refresh_title()
     
+    def _is_project_file(self):
+        """True si el archivo actual vive dentro del área de proyectos."""
+        if not self.current_file:
+            return False
+        try:
+            return bool(self._app.projects_tree._is_inside_projects(self.current_file))
+        except (AttributeError, OSError, ValueError):
+            return False
+
+    def _wants_autosave(self):
+        """Solo se auto-guarda con el check activado (proyectos lo activan solos)."""
+        return bool(self._autosave_enabled) and bool(self.current_file)
+
+    def set_autosave_enabled(self, enabled):
+        """Check Auto: activar o pausar el auto-guardado de este script."""
+        self._autosave_enabled = bool(enabled)
+        self._sync_autosave_toggle()
+        state = "activado" if self._autosave_enabled else "pausado"
+        self.log_message(f"Auto-guardado {state} para esta pestaña.")
+
+    def _sync_autosave_toggle(self):
+        if getattr(self, "autosave_toggle", None) is None:
+            return
+        self.autosave_toggle.blockSignals(True)
+        self.autosave_toggle.setChecked(bool(self._autosave_enabled))
+        self.autosave_toggle.blockSignals(False)
+
+    def _apply_autosave_default(self):
+        """Al abrir o guardar: proyectos lo activan, disco lo deja apagado."""
+        self._autosave_enabled = self._is_project_file()
+        self._sync_autosave_toggle()
+
     def perform_auto_save(self):
         """Guardar archivos marcados como dirty"""
         if self._dirty_files:
@@ -1323,40 +1820,115 @@ class CloudSqlOpsApp(QMainWindow):
                         self._dirty_files.remove(file_path)
                     except Exception as e:
                         logging.error(f"Error auto-saving {file_path}: {e}")
+            self._refresh_title()
 
-    def create_compact_toolbar(self, title):
-        toolbar = QToolBar(title, self)
-        toolbar.setMovable(False)
-        toolbar.setFloatable(False)
-        toolbar.setIconSize(QSize(14, 14))
-        toolbar.setStyleSheet("""
-            QToolBar { spacing: 2px; padding: 1px; border: 0; }
-            QToolButton, QPushButton { padding: 3px 6px; border: 0;
-                                      border-radius: 2px; font-size: 11px; }
-            QToolButton:hover, QPushButton:hover { background: #505050; color: white; }
-            QToolButton:checked { background: #0078d4; color: white; }
-            QLineEdit { padding: 2px 4px; font-size: 11px; }
-        """)
-        return toolbar
+    def save_script(self):
+        """Guardar el script: en su archivo, en un proyecto o en disco (Cmd+S)."""
+        content = self.query_editor.toPlainText()
+        if self.current_file and os.path.isfile(self.current_file):
+            try:
+                with open(self.current_file, 'w', encoding='utf-8') as handle:
+                    handle.write(content)
+            except OSError as error:
+                self.log_message(f"❌ No se pudo guardar: {error}")
+                return
+            if self.current_file in self._dirty_files:
+                self._dirty_files.remove(self.current_file)
+            self._refresh_title()
+            self.log_message(f"💾 Guardado: {Path(self.current_file).parent.name}/"
+                             f"{Path(self.current_file).name}")
+            return
+        if not content.strip():
+            self.log_message("Sin contenido para guardar.")
+            return
+        destination, ok = QInputDialog.getItem(
+            self, "Guardar script", "Destino:",
+            ["Guardar en proyecto...", "Exportar a disco (.sql)..."],
+            0, False)
+        if not ok:
+            return
+        if destination.startswith("Guardar en proyecto"):
+            self._save_script_to_project(content)
+        else:
+            self._save_script_to_disk(content)
 
-    def add_toolbar_spacer(self, toolbar):
-        spacer = QWidget()
-        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        toolbar.addWidget(spacer)
+    def _save_script_to_project(self, content):
+        """Guardar el script nuevo dentro de una carpeta de proyecto."""
+        tree = self._app.projects_tree
+        target = None
+        for item in tree.selectedItems():
+            candidate = tree.project_item_of(item)
+            data = candidate.data(0, Qt.ItemDataRole.UserRole) if candidate else None
+            if data and data[0] == "project":
+                target = candidate
+                break
+        if target is None:
+            names, items = [], []
+            for index in range(tree.topLevelItemCount()):
+                project = tree.topLevelItem(index)
+                data = project.data(0, Qt.ItemDataRole.UserRole) or (None, None)
+                if data[0] == "project":
+                    names.append(project.text(0)[2:] if project.text(0).startswith("📁 ") else project.text(0))
+                    items.append(project)
+            if not items:
+                self.log_message("❌ No hay carpetas de proyecto; crea una primero.")
+                return
+            chosen, ok = QInputDialog.getItem(self, "Guardar en proyecto",
+                                              "Carpeta:", names, 0, False)
+            if not ok:
+                return
+            target = items[names.index(chosen)]
+        filename, ok = QInputDialog.getText(self, "Guardar en proyecto",
+                                            "Nombre del archivo (.sql):",
+                                            text=self.tab_name + ".sql")
+        if not ok:
+            return
+        try:
+            path, created = tree.create_sql_file(target, filename)
+        except (ValueError, OSError) as error:
+            self.log_message(f"❌ No se pudo guardar en el proyecto: {error}")
+            return
+        try:
+            with open(path, 'w', encoding='utf-8') as handle:
+                handle.write(content)
+        except OSError as error:
+            self.log_message(f"❌ No se pudo guardar: {error}")
+            return
+        self.current_file = path
+        self.tab_name = Path(path).name
+        self._autosave_enabled = True
+        self._sync_autosave_toggle()
+        self._refresh_title()
+        self._app._refresh_window_title()
+        self._app._select_project_item(path)
+        self.refresh_capture_history()
+        verb = "creado y guardado" if created else "guardado (ya existía)"
+        self.log_message(f"💾 Script {verb}: {Path(path).parent.name}/{Path(path).name}")
 
-    def add_toolbar_menu(self, toolbar, text, menu):
-        button = QToolButton()
-        button.setText(text)
-        button.setMenu(menu)
-        button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        toolbar.addWidget(button)
-        return button
-
-    def bind_shortcut(self, widget, key, callback):
-        sequence = QKeySequence(key)
-        shortcut = QShortcut(sequence, widget)
-        shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        shortcut.activated.connect(callback)
+    def _save_script_to_disk(self, content):
+        """Exportar el script nuevo a cualquier ruta .sql del disco."""
+        file_path, _ = QFileDialog.getSaveFileName(
+            self, "Exportar script (.sql)",
+            os.path.expanduser("~/Downloads/" + (self.tab_name or "script") + ".sql"),
+            "SQL (*.sql)")
+        if not file_path:
+            return
+        if not file_path.lower().endswith(".sql"):
+            file_path += ".sql"
+        try:
+            with open(file_path, 'w', encoding='utf-8') as handle:
+                handle.write(content)
+        except OSError as error:
+            self.log_message(f"❌ No se pudo exportar: {error}")
+            return
+        self.current_file = file_path
+        self.tab_name = Path(file_path).name
+        self._autosave_enabled = False
+        self._sync_autosave_toggle()
+        self._refresh_title()
+        self._app._refresh_window_title()
+        self.refresh_capture_history()
+        self.log_message(f"💾 Script exportado (auto-guardado apagado): {file_path}")
 
     def open_editor_search(self):
         self.editor_find_panel.show()
@@ -1482,771 +2054,31 @@ class CloudSqlOpsApp(QMainWindow):
             self.results_find_status.setText("Sin coincidencias")
             self._result_search = None
     
-    def create_editor_tab(self):
-        """Create the query editor tab"""
-        container = QWidget()
-        layout = QHBoxLayout(container)
-        layout.setContentsMargins(0, 0, 0, 0)
-        
-        # Create splitter
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-        
-        # ===== LEFT PANEL: PROJECTS TREE =====
-        left_panel = QWidget()
-        left_layout = QVBoxLayout(left_panel)
-        left_layout.setContentsMargins(5, 5, 5, 5)
-        
-        projects_heading = QHBoxLayout()
-        projects_heading.setContentsMargins(0, 0, 0, 0)
-        projects_heading.addWidget(QLabel("📁 PROYECTOS"), 1)
-        self.hide_projects_btn = QToolButton()
-        self.hide_projects_btn.setText("«")
-        self.hide_projects_btn.setToolTip("Ocultar panel de proyectos (S1)")
-        self.hide_projects_btn.clicked.connect(lambda: self.set_projects_visible(False))
-        projects_heading.addWidget(self.hide_projects_btn)
-        left_layout.addLayout(projects_heading)
-        self.project_filter = QLineEdit()
-        self.project_filter.setPlaceholderText("🔍 Buscar en proyectos...")
-        self.project_filter.setClearButtonEnabled(True)
-        self.project_filter.setToolTip("Filtra carpetas y archivos por nombre")
-        left_layout.addWidget(self.project_filter)
-        tree_tools = QHBoxLayout()
-        tree_tools.setContentsMargins(0, 0, 0, 0)
-        self.expand_all_btn = QPushButton("⤢")
-        self.expand_all_btn.setToolTip("Expandir todo")
-        self.expand_all_btn.setFixedWidth(44)
-        tree_tools.addWidget(self.expand_all_btn)
-        self.collapse_all_btn = QPushButton("⤡")
-        self.collapse_all_btn.setToolTip("Contraer todo")
-        self.collapse_all_btn.setFixedWidth(44)
-        tree_tools.addWidget(self.collapse_all_btn)
-        self.projects_wide_btn = QPushButton("⇔")
-        self.projects_wide_btn.setCheckable(True)
-        self.projects_wide_btn.setToolTip("Ancho +30% (clic de nuevo para volver)")
-        self.projects_wide_btn.setFixedWidth(44)
-        tree_tools.addWidget(self.projects_wide_btn)
-        left_layout.addLayout(tree_tools)
-        self.projects_tree = ProjectTreeWidget()
-        self.projects_tree.itemDoubleClicked.connect(self.on_project_item_selected)
-        self.projects_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.projects_tree.customContextMenuRequested.connect(self.show_project_context_menu)
-        self.project_filter.textChanged.connect(self.projects_tree.apply_filter)
-        self.expand_all_btn.clicked.connect(lambda: self.projects_tree.expandAll())
-        self.collapse_all_btn.clicked.connect(lambda: self.projects_tree.collapseAll())
-        self.projects_wide_btn.toggled.connect(self.set_projects_wide)
-        left_layout.addWidget(self.projects_tree)
-        
-        # Crear carpeta button
-        new_project_btn = QPushButton("➕ Nueva Carpeta")
-        new_project_btn.clicked.connect(self.create_new_project)
-        left_layout.addWidget(new_project_btn)
-        
-        # Agregar archivo button
-        new_file_btn = QPushButton("📄 Nuevo Archivo SQL")
-        new_file_btn.clicked.connect(self.create_new_sql_file)
-        left_layout.addWidget(new_file_btn)
-        
-        # ===== MIDDLE PANEL: DATABASE TREE + CONNECTION BUTTON =====
-        middle_panel = QWidget()
-        middle_layout = QVBoxLayout(middle_panel)
-        middle_layout.setContentsMargins(5, 5, 5, 5)
-        
-        # Connection button
-        self.connection_btn = QPushButton("⚙️ Cambiar Conexión")
-        self.connection_btn.setStyleSheet("QPushButton { background-color: #2196F3; color: white; padding: 8px; border-radius: 4px; font-weight: bold; }")
-        self.connection_btn.clicked.connect(self.show_connection_dialog)
-        middle_layout.addWidget(self.connection_btn)
-        
-        # Current connection info
-        self.connection_info_label = ClickableLabel("🔴 Desconectado")
-        self.connection_info_label.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.connection_info_label.setToolTip("Ver datos de conexión")
-        self.connection_info_label.clicked.connect(self.show_connection_details)
-        self.connection_info_label.setStyleSheet("QLabel { background: #ffe0e0; padding: 8px; border: 1px solid #ff6b6b; border-radius: 4px; }")
-        middle_layout.addWidget(self.connection_info_label)
-        
-        # Database tree
-        database_heading = QHBoxLayout()
-        database_heading.setContentsMargins(0, 0, 0, 0)
-        database_heading.addWidget(QLabel("📊 BASE DE DATOS"), 1)
-        self.hide_database_btn = QToolButton()
-        self.hide_database_btn.setText("«")
-        self.hide_database_btn.setToolTip("Ocultar panel de base de datos (S2)")
-        self.hide_database_btn.clicked.connect(lambda: self.set_database_visible(False))
-        database_heading.addWidget(self.hide_database_btn)
-        middle_layout.addLayout(database_heading)
-        self.db_filter_input = QLineEdit()
-        self.db_filter_input.setPlaceholderText("🔍 Filtrar lo ya cargado...")
-        self.db_filter_input.setClearButtonEnabled(True)
-        self.db_filter_input.setToolTip("Filtra por nombre sobre la caché local (no consulta al servidor)")
-        middle_layout.addWidget(self.db_filter_input)
-        db_options_row = QHBoxLayout()
-        db_options_row.setContentsMargins(0, 0, 0, 0)
-        self.db_sort_combo = QComboBox()
-        self.db_sort_combo.addItem("Nombre A-Z", "name")
-        self.db_sort_combo.addItem("Esquema · nombre", "schema")
-        self.db_sort_combo.setToolTip("Orden de los objetos")
-        db_options_row.addWidget(self.db_sort_combo)
-        self.db_group_combo = QComboBox()
-        self.db_group_combo.addItem("Por tipo", "type")
-        self.db_group_combo.addItem("Por esquema", "schema")
-        self.db_group_combo.setToolTip("Agrupación raíz del árbol")
-        db_options_row.addWidget(self.db_group_combo)
-        middle_layout.addLayout(db_options_row)
-        self.database_tree = DatabaseTreeWidget()
-        middle_layout.addWidget(self.database_tree)
-        self.db_filter_input.textChanged.connect(self.database_tree.set_filter)
-        self.db_sort_combo.currentIndexChanged.connect(
-            lambda: self.database_tree.set_order(self.db_sort_combo.currentData()))
-        self.db_group_combo.currentIndexChanged.connect(
-            lambda: self.database_tree.set_group(self.db_group_combo.currentData()))
-        
-        # ===== RIGHT PANEL: QUERY EDITOR & RESULTS =====
-        right_panel = QWidget()
-        right_layout = QVBoxLayout(right_panel)
-        right_layout.setContentsMargins(5, 5, 5, 5)
-        
-        # ===== QUERY EDITOR SECTION =====
-        editor_section = QWidget()
-        editor_layout = QVBoxLayout(editor_section)
-        editor_layout.setContentsMargins(0, 0, 0, 0)
-        editor_layout.setSpacing(0)
-
-        self.editor_toolbar = self.create_compact_toolbar("SQL")
-        self.execute_btn = QPushButton("▶ RUN")
-        self.execute_btn.setToolTip("Ejecutar script completo (Cmd+Enter)")
-        self.execute_btn.clicked.connect(self.execute_query)
-        self.editor_toolbar.addWidget(self.execute_btn)
-        self.plan_btn = QPushButton("📋 PLAN")
-        self.plan_btn.setToolTip("Plan estimado sin ejecutar (clic) · Plan real con estadísticas (▼)")
-        self.plan_btn.clicked.connect(lambda: self.execute_plan("estimated"))
-        plan_menu = QMenu(self)
-        plan_menu.addAction("Plan estimado (sin ejecutar la consulta)",
-                            lambda: self.execute_plan("estimated"))
-        plan_menu.addAction("Plan real + estadísticas (ejecuta la consulta)",
-                            lambda: self.execute_plan("actual"))
-        self.plan_btn.setMenu(plan_menu)
-        self.editor_toolbar.addWidget(self.plan_btn)
-        self.cancel_btn = QPushButton("Cancelar")
-        self.cancel_btn.setEnabled(False)
-        self.cancel_btn.clicked.connect(self.cancel_query)
-        self.editor_toolbar.addWidget(self.cancel_btn)
-        self.editor_toolbar.addSeparator()
-        self.editor_toolbar.addAction("Format", self.format_query)
-        self.editor_toolbar.addAction("Buscar", self.open_editor_search)
-        self.editor_toolbar.addAction("Analizar", self.analyze_current_query)
-        editor_menu = QMenu(self)
-        editor_menu.addAction("Cargar a disco...", self.capture_query_to_disk)
-        editor_menu.addAction("Abrir captura de disco...", self.open_disk_capture)
-        editor_menu.addAction("Validate", self.validate_query)
-        editor_menu.addAction("Clear Query", self.clear_query)
-        self.history_toggle = editor_menu.addAction("Mostrar ejecuciones")
-        self.history_toggle.setCheckable(True)
-        self.history_toggle.setChecked(True)
-        self.history_toggle.toggled.connect(self.set_history_visible)
-        self.add_toolbar_menu(self.editor_toolbar, "Más", editor_menu)
-        self.editor_toolbar.addSeparator()
-        self.editor_maximize_btn = QToolButton()
-        self.editor_maximize_btn.setText("⛶")
-        self.editor_maximize_btn.setCheckable(True)
-        self.editor_maximize_btn.setChecked(False)
-        self.editor_maximize_btn.setToolTip("Maximizar editor: oculta S1, S2 y S9 (clic de nuevo para restaurar)")
-        self.editor_maximize_btn.toggled.connect(self.set_editor_maximized)
-        self.editor_toolbar.addWidget(self.editor_maximize_btn)
-        self.protected_warning_button = QToolButton()
-        self.protected_warning_button.setIcon(
-            self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxWarning))
-        self.protected_warning_button.setToolTip(
-            "Modo protegido: sin captura ni historial. Pulsa para autorizar la ejecución.")
-        self.protected_warning_button.setAccessibleName("Advertencia de ejecucion protegida")
-        self.protected_warning_button.clicked.connect(self.authorize_protected_script)
-        self.protected_warning_action = self.editor_toolbar.addWidget(self.protected_warning_button)
-        self.protected_warning_action.setVisible(False)
-        stored_mode = self.config.get("settings.protected_mode", True)
-        self.protected_enabled = stored_mode if isinstance(stored_mode, bool) else True
-        self.protected_toggle = QToolButton()
-        self.protected_toggle.setCheckable(True)
-        self.protected_toggle.setChecked(self.protected_enabled)
-        self.protected_toggle.toggled.connect(self.set_protected_enabled)
-        self._refresh_protected_toggle()
-        self.editor_toolbar.addWidget(self.protected_toggle)
-        self.add_toolbar_spacer(self.editor_toolbar)
-        self.elapsed_label = ElapsedLabel()
-        elapsed_font = QFont("Monaco", 14)
-        elapsed_font.setBold(True)
-        self.elapsed_label.setFont(elapsed_font)
-        self.elapsed_label.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.elapsed_label.setToolTip("Clic para mostrar/ocultar el panel de ejecuciones")
-        self.elapsed_label.clicked.connect(self.toggle_history_from_elapsed)
-        self._elapsed_color_index = 0
-        self._elapsed_last_second = -1
-        self._set_elapsed_frame("#9e9e9e")
-        self.editor_toolbar.addWidget(self.elapsed_label)
-        self.policy_label = QLabel()
-        self.policy_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
-        self.editor_toolbar.addWidget(self.policy_label)
-        self.loading_label = QLabel("⏳")
-        self.loading_label.setStyleSheet("color: #FF9800; font-size: 14px;")
-        self.loading_label.setVisible(False)
-        self.editor_toolbar.addWidget(self.loading_label)
-        self.metadata_label = QLabel("Cargando objetos...")
-        self.metadata_label.setVisible(False)
-        self.editor_toolbar.addWidget(self.metadata_label)
-        editor_layout.addWidget(self.editor_toolbar)
-
-        self.editor_find_panel = QWidget()
-        find_panel_layout = QVBoxLayout(self.editor_find_panel)
-        find_panel_layout.setContentsMargins(0, 0, 0, 0)
-        find_panel_layout.setSpacing(0)
-        find_row = QWidget()
-        find_layout = QHBoxLayout(find_row)
-        find_layout.setContentsMargins(4, 2, 4, 2)
-        self.replace_toggle_btn = QToolButton()
-        self.replace_toggle_btn.setText(">")
-        self.replace_toggle_btn.setToolTip("Mostrar reemplazar")
-        self.replace_toggle_btn.clicked.connect(self.toggle_replace_row)
-        find_layout.addWidget(self.replace_toggle_btn)
-        self.editor_find_input = QLineEdit()
-        self.editor_find_input.setPlaceholderText("Buscar en SQL...")
-        self.editor_find_input.setClearButtonEnabled(True)
-        find_layout.addWidget(self.editor_find_input, 1)
-        self.editor_find_status = QLabel()
-        find_layout.addWidget(self.editor_find_status)
-        for label, callback in (
-            ("↑", lambda: self.find_in_editor(True)),
-            ("↓", self.find_in_editor),
-            ("×", self.close_editor_search),
-        ):
-            button = QToolButton()
-            button.setText(label)
-            button.setToolTip({"↑": "Anterior (Shift+Enter)", "↓": "Siguiente (Enter)",
-                               "×": "Cerrar búsqueda (Esc)"}[label])
-            button.clicked.connect(lambda checked=False, callback=callback: callback())
-            find_layout.addWidget(button)
-        find_panel_layout.addWidget(find_row)
-        self.editor_replace_row = QWidget()
-        replace_layout = QHBoxLayout(self.editor_replace_row)
-        replace_layout.setContentsMargins(4, 2, 4, 2)
-        replace_label = QLabel("Reemplazar:")
-        replace_layout.addWidget(replace_label)
-        self.editor_replace_input = QLineEdit()
-        self.editor_replace_input.setPlaceholderText("Reemplazo...")
-        self.editor_replace_input.setClearButtonEnabled(True)
-        replace_layout.addWidget(self.editor_replace_input, 1)
-        self.replace_one_btn = QPushButton("Reemplazar")
-        self.replace_one_btn.setToolTip("Reemplaza la coincidencia actual y pasa a la siguiente")
-        self.replace_one_btn.clicked.connect(self.replace_current_in_editor)
-        replace_layout.addWidget(self.replace_one_btn)
-        self.replace_all_btn = QPushButton("Todo")
-        self.replace_all_btn.setToolTip("Reemplaza todas las coincidencias")
-        self.replace_all_btn.clicked.connect(self.replace_all_in_editor)
-        replace_layout.addWidget(self.replace_all_btn)
-        find_panel_layout.addWidget(self.editor_replace_row)
-        self.editor_replace_row.hide()
-        editor_layout.addWidget(self.editor_find_panel)
-        self.editor_find_panel.hide()
-        
-        self.query_editor = SqlEditor()
-        self.query_editor.setFont(QFont("Monaco", 11))
-        self.query_editor.setStyleSheet("QPlainTextEdit { border: 1px solid #555; background: #1e1e1e; color: #d4d4d4; }")
-        self.query_editor.setPlaceholderText("Enter your SQL query here... (Cmd+Enter to execute)")
-        self.query_editor.textChanged.connect(self.mark_file_dirty)  # Auto-save trigger
-        self.query_editor.textChanged.connect(self._hide_protected_warning)
-        self.query_editor.selectionChanged.connect(self.update_run_scope)
-        editor_layout.addWidget(self.query_editor)
-        self.editor_find_timer = QTimer(self)
-        self.editor_find_timer.setSingleShot(True)
-        self.editor_find_timer.setInterval(200)
-        self.editor_find_timer.timeout.connect(self.find_in_editor)
-        self.editor_find_input.textChanged.connect(lambda text: self.editor_find_timer.start())
-        self.editor_find_input.returnPressed.connect(self.find_in_editor)
-        self.editor_replace_input.returnPressed.connect(self.replace_current_in_editor)
-        self.query_editor.textChanged.connect(self.schedule_editor_search)
-        self.bind_shortcut(editor_section, QKeySequence.StandardKey.Find, self.open_editor_search)
-        self.bind_shortcut(self.editor_find_input, "Shift+Return", lambda: self.find_in_editor(True))
-        self.bind_shortcut(self.editor_find_panel, "Esc", self.close_editor_search)
-        self.bind_shortcut(editor_section, "Ctrl+Return", self.execute_query)
-        
-        # ===== RESULTS SECTION =====
-        results_section = QWidget()
-        results_layout = QVBoxLayout(results_section)
-        results_layout.setContentsMargins(0, 0, 0, 0)
-        results_layout.setSpacing(0)
-        self.results_toolbar = self.create_compact_toolbar("Resultados")
-        self.result_view_actions = QActionGroup(self)
-        for index, title in enumerate(("Results", "Messages", "Log", "Plan")):
-            action = self.results_toolbar.addAction(title)
-            action.setCheckable(True)
-            self.result_view_actions.addAction(action)
-            action.triggered.connect(lambda checked, index=index: self.result_tabs.setCurrentIndex(index))
-        self.result_view_actions.actions()[0].setChecked(True)
-        self.results_toolbar.addSeparator()
-        export_menu = QMenu(self)
-        for kind in ("csv", "json", "xlsx"):
-            export_menu.addAction(f"Vista previa (.{kind})",
-                                 lambda checked=False, kind=kind: self.export_results(kind))
-        sets_menu = QMenu("Por conjunto (vista previa)", self)
-        for kind in ("csv", "json", "xlsx"):
-            sets_menu.addAction(f"Carpeta .{kind}",
-                                lambda checked=False, kind=kind: self.export_sets(kind))
-        export_menu.addMenu(sets_menu)
-        full_menu = QMenu("Todo (completo)", self)
-        for kind in ("csv", "json", "xlsx"):
-            full_menu.addAction(f"Completo .{kind}",
-                                lambda checked=False, kind=kind: self.export_full(kind))
-        export_menu.addMenu(full_menu)
-        export_menu.addSeparator()
-        export_menu.addAction("Paquete completo (.zip)", self.export_bundle)
-        export_menu.addAction("Reporte (.html)", self.export_html_report)
-        self.add_toolbar_menu(self.results_toolbar, "Download", export_menu)
-        self.copy_button = QToolButton()
-        self.copy_button.setText("Copy")
-        self.copy_button.setToolTip("Copiar la selección (o todo con cabecera si no hay selección)")
-        self.copy_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
-        self.copy_button.clicked.connect(lambda checked=False: self.copy_results("auto"))
-        copy_menu = QMenu(self)
-        copy_menu.addAction("Copiar con cabecera",
-                            lambda checked=False: self.copy_results("header"))
-        copy_menu.addAction("Copiar sin cabecera",
-                            lambda checked=False: self.copy_results("plain"))
-        copy_menu.addAction("Copiar todo",
-                            lambda checked=False: self.copy_results("all"))
-        self.copy_button.setMenu(copy_menu)
-        self.results_toolbar.addWidget(self.copy_button)
-        sql_view_action = self.results_toolbar.addAction("SQL")
-        sql_view_action.setCheckable(True)
-        sql_view_action.setToolTip("Ver el SQL enviado al servidor para el resultado actual (solo lectura)")
-        self.result_view_actions.addAction(sql_view_action)
-        sql_view_action.triggered.connect(lambda checked=False: self.result_tabs.setCurrentIndex(4))
-        self.count_btn = self.results_toolbar.addAction("Total...", self.count_results)
-        self.count_btn.setToolTip("Calcular total con una consulta independiente")
-        self.count_btn.setEnabled(False)
-        self.results_toolbar.addAction("Limpiar", self.clear_results)
-        self.disk_previous = self.results_toolbar.addAction("◀", self.previous_disk_page)
-        self.disk_previous.setToolTip("Pagina anterior de la captura en disco")
-        self.disk_page_spin = QSpinBox()
-        self.disk_page_spin.setRange(1, 1)
-        self.disk_page_spin.setPrefix("Pag. ")
-        self.disk_page_spin.setKeyboardTracking(False)
-        self.disk_page_spin.setToolTip("Escribe la pagina y pulsa Enter para ir directamente")
-        self.disk_page_spin.setFixedWidth(125)
-        self.disk_page_action = self.results_toolbar.addWidget(self.disk_page_spin)
-        self.disk_page_spin.editingFinished.connect(self.go_to_disk_page)
-        self.disk_page_total = QLabel("/ 1")
-        self.disk_total_action = self.results_toolbar.addWidget(self.disk_page_total)
-        self.disk_next = self.results_toolbar.addAction("▶", self.next_disk_page)
-        self.disk_next.setToolTip("Pagina siguiente de la captura en disco")
-        self.disk_page_size = QSpinBox()
-        self.disk_page_size.setRange(1, 10000)
-        self.disk_page_size.setValue(500)
-        self.disk_page_size.setPrefix("Filas: ")
-        self.disk_page_size.setKeyboardTracking(False)
-        self.disk_page_size.setToolTip(
-            "Registros solicitados por pagina (1-10000). "
-            "Siempre se mantienen los limites de 50.000 celdas y 8 MiB.")
-        self.disk_size_action = self.results_toolbar.addWidget(self.disk_page_size)
-        self.disk_page_size.editingFinished.connect(self.change_disk_page_size)
-        self._disk_effective_page_size = 500
-        self._disk_requested_page_size = 500
-        self.disk_refresh = self.results_toolbar.addAction("Actualizar", lambda: self.refresh_disk_page())
-        for action in (self.disk_previous, self.disk_next, self.disk_refresh,
-                       self.disk_page_action, self.disk_total_action, self.disk_size_action):
-            action.setVisible(False)
-        self.add_toolbar_spacer(self.results_toolbar)
-        self.results_find_input = QLineEdit()
-        self.results_find_input.setPlaceholderText("Buscar en resultados...")
-        self.results_find_input.setToolTip("Búsqueda literal en la grilla seleccionada; solo filas cargadas")
-        self.results_find_input.setFixedWidth(165)
-        self.results_find_input.setClearButtonEnabled(True)
-        self.results_toolbar.addWidget(self.results_find_input)
-        self.results_find_previous = self.results_toolbar.addAction("↑", lambda: self.search_results(True))
-        self.results_find_previous.setToolTip("Coincidencia anterior")
-        self.results_find_next = self.results_toolbar.addAction("↓", self.search_results)
-        self.results_find_next.setToolTip("Coincidencia siguiente")
-        self.results_find_status = QLabel()
-        self.results_find_status.setMinimumWidth(85)
-        self.results_toolbar.addWidget(self.results_find_status)
-        results_layout.addWidget(self.results_toolbar)
-        self.results_find_timer = QTimer(self)
-        self.results_find_timer.setSingleShot(True)
-        self.results_find_timer.setInterval(200)
-        self.results_find_timer.timeout.connect(lambda: self.search_results(reset=True))
-        self.results_scan_timer = QTimer(self)
-        self.results_scan_timer.setSingleShot(True)
-        self.results_scan_timer.timeout.connect(self.scan_result_search)
-        self._result_search = None
-        self.results_find_input.textChanged.connect(self.schedule_result_search)
-        self.results_find_input.returnPressed.connect(self.search_results)
-        self.bind_shortcut(self.results_find_input, "Shift+Return", lambda: self.search_results(True))
-        self.bind_shortcut(results_section, QKeySequence.StandardKey.Find,
-                           self.results_find_input.setFocus)
-
-        self.results_notice = QLabel("Vista previa: maximo 1.000 filas y 8 MiB.")
-        self.results_notice.setWordWrap(True)
-        self.results_notice.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
-        self.results_notice.setStyleSheet("QLabel { padding: 2px 4px; font-size: 11px; }")
-        self.result_tabs = QTabWidget()
-        self.result_tabs.setDocumentMode(True)
-        self.result_tabs.tabBar().hide()
-        self.result_grids = QTabWidget()
-        self.result_grids.setDocumentMode(True)
-        self.result_grids.tabBar().hide()
-        self.result_tabs.addTab(self.result_grids, "Results")
-        self.result_grids.currentChanged.connect(self.activate_result)
-        self.results_table, self.results_model = self.create_result_grid([], [])
-        self.result_grids.addTab(self.results_table, "Result 1")
-        results_layout.addWidget(self.result_tabs, 1)
-        
-        # Results text
-        self.results_text = QTextEdit()
-        self.results_text.setReadOnly(True)
-        self.results_text.setFont(QFont("Monaco", 10))
-        self.results_text.setStyleSheet("QTextEdit { border: 1px solid #ccc; }")
-        self.result_tabs.addTab(self.results_text, "Messages")
-        
-        results_layout.addWidget(self.results_notice)
-        
-        # ===== RESIZABLE SPLITTER: EDITOR vs RESULTS =====
-        vertical_splitter = QSplitter(Qt.Orientation.Vertical)
-        vertical_splitter.addWidget(editor_section)
-        vertical_splitter.addWidget(results_section)
-        vertical_splitter.setSizes([280, 420])
-        vertical_splitter.setCollapsible(0, False)
-        vertical_splitter.setCollapsible(1, False)
-        
-        right_layout.addWidget(vertical_splitter, 1)
-        
-        # Messages log
-        self.messages_log = QTextEdit()
-        self.messages_log.setReadOnly(True)
-        self.messages_log.document().setMaximumBlockCount(1000)
-        self.messages_log.setFont(QFont("Monaco", 9))
-        self.messages_log.setStyleSheet("QTextEdit { border: 1px solid #1976d2; background-color: #e3f2fd; color: #0d47a1; font-weight: bold; padding: 5px; }")
-        self.result_tabs.addTab(self.messages_log, "Log")
-        self.plan_widget = PlanWidget()
-        self.result_tabs.addTab(self.plan_widget, "Plan")
-        self.executed_sql_tab = QWidget()
-        sql_tab_layout = QVBoxLayout(self.executed_sql_tab)
-        sql_tab_layout.setContentsMargins(0, 0, 0, 0)
-        sql_tab_layout.setSpacing(0)
-        self.executed_sql_view = QPlainTextEdit()
-        self.executed_sql_view.setReadOnly(True)
-        self.executed_sql_view.setFont(QFont("Monaco", 10))
-        self.executed_sql_view.setStyleSheet("QPlainTextEdit { border: 1px solid #ccc; }")
-        self.executed_sql_view.setPlaceholderText(
-            "Sin SQL ejecutado. Ejecuta una consulta para ver aquí lo enviado al servidor.")
-        sql_tab_layout.addWidget(self.executed_sql_view, 1)
-        sql_footer = QWidget()
-        sql_footer_layout = QHBoxLayout(sql_footer)
-        sql_footer_layout.setContentsMargins(4, 4, 4, 4)
-        self.executed_sql_info = QLabel("Sin SQL ejecutado.")
-        self.executed_sql_info.setWordWrap(True)
-        self.executed_sql_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
-        self.executed_sql_info.setStyleSheet("QLabel { padding: 2px 4px; font-size: 11px; }")
-        sql_footer_layout.addWidget(self.executed_sql_info, 1)
-        self.executed_sql_copy_btn = QPushButton("Copiar SQL")
-        self.executed_sql_copy_btn.setToolTip("Copiar al portapapeles el SQL mostrado (solo lectura)")
-        self.executed_sql_copy_btn.clicked.connect(self.copy_executed_sql)
-        sql_footer_layout.addWidget(self.executed_sql_copy_btn)
-        self.goto_origin_btn = QPushButton("Ir a origen")
-        self.goto_origin_btn.setToolTip("Abrir en el panel de ejecución el archivo del que salió este SQL")
-        self.goto_origin_btn.clicked.connect(self.goto_sql_origin)
-        sql_footer_layout.addWidget(self.goto_origin_btn)
-        sql_tab_layout.addWidget(sql_footer)
-        self.result_tabs.addTab(self.executed_sql_tab, "SQL")
-        self.result_tabs.currentChanged.connect(self.on_result_view_changed)
-        self.database_tree.loadingChanged.connect(self.metadata_label.setVisible)
-        self.database_tree.message.connect(self.log_message)
-        
-        # Add panels to splitter
-        self._projects_panel = left_panel
-        self._database_panel = middle_panel
-        self._editor_panel = right_panel
-        splitter.addWidget(left_panel)
-        splitter.addWidget(middle_panel)
-        splitter.addWidget(right_panel)
-        self.history_panel = QWidget()
-        self.history_panel.setMinimumWidth(0)
-        self.history_panel.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        history_layout = QVBoxLayout(self.history_panel)
-        history_layout.setContentsMargins(5, 5, 5, 5)
-        stages_heading = QHBoxLayout()
-        stages_heading.addWidget(QLabel("ETAPAS"))
-        self.stages_total = QLabel("Sin ejecución.")
-        self.stages_total.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
-        stages_heading.addWidget(self.stages_total, 1)
-        history_layout.addLayout(stages_heading)
-        self.stages_row = QHBoxLayout()
-        self.stages_row.setContentsMargins(0, 0, 0, 0)
-        self.stages_row.setSpacing(0)
-        self.stage_chips = []
-        for definition in self.STAGE_DEFS:
-            chip = QLabel()
-            chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            chip.setWordWrap(True)
-            chip.setMinimumWidth(40)
-            self.stages_row.addWidget(chip, 1)
-            self.stage_chips.append(chip)
-        history_layout.addLayout(self.stages_row)
-        messages_heading = QHBoxLayout()
-        messages_heading.addWidget(QLabel("MENSAJES SISTEMA"))
-        clear_messages_btn = QPushButton("Limpiar")
-        clear_messages_btn.setToolTip("Limpiar la lista de mensajes del sistema")
-        clear_messages_btn.clicked.connect(self.clear_app_messages)
-        messages_heading.addWidget(clear_messages_btn)
-        history_layout.addLayout(messages_heading)
-        self.app_messages_list = QListWidget()
-        self.app_messages_list.setToolTip("Mensajes del sistema en orden de aparición")
-        history_layout.addWidget(self.app_messages_list, 1)
-        history_layout.addWidget(QLabel("EJECUCIONES"))
-        self.history_source = QLabel("Sin archivo SQL (sesion libre)")
-        self.history_source.setWordWrap(True)
-        history_layout.addWidget(self.history_source)
-        self.execution_list = QListWidget()
-        self.execution_list.itemDoubleClicked.connect(self.open_history_capture)
-        self.execution_list.currentItemChanged.connect(self.show_history_metadata)
-        history_layout.addWidget(self.execution_list, 1)
-        self.execution_metadata = QLabel("Solo capturas a disco. Doble clic para cargar resultados.")
-        self.execution_metadata.setWordWrap(True)
-        self.execution_metadata.setTextFormat(Qt.TextFormat.PlainText)
-        self.execution_metadata.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
-        history_layout.addWidget(self.execution_metadata)
-        refresh_history = QPushButton("Actualizar historial")
-        refresh_history.clicked.connect(self.refresh_capture_history)
-        history_layout.addWidget(refresh_history)
-        splitter.addWidget(self.history_panel)
-        splitter.setHandleWidth(7)
-        splitter.handle(3).setToolTip("Arrastra para redimensionar el historial de ejecuciones")
-        splitter.setCollapsible(2, False)
-        splitter.setCollapsible(3, True)
-        splitter.setStretchFactor(2, 1)
-        self._render_stages()
-        splitter.setSizes([PROJECTS_BASE_WIDTH, 220, 1050, 300])
-        self.workspace_splitter = splitter
-        self._history_panel_width = 300
-        splitter.splitterMoved.connect(self.sync_history_visibility)
-        QTimer.singleShot(0, self.refresh_capture_history)
-        
-        layout.addWidget(splitter)
-        self.history_show_button = QToolButton()
-        self.history_show_button.setCheckable(True)
-        self.history_show_button.setChecked(True)
-        self.history_show_button.setText("»")
-        self.history_show_button.setToolTip("Mostrar / ocultar historial de ejecuciones")
-        self.history_show_button.toggled.connect(self.history_toggle.setChecked)
-        layout.addWidget(self.history_show_button, 0, Qt.AlignmentFlag.AlignTop)
-        return container
-
-    def _sync_panel_toggles(self):
-        """Reflejar qué paneles están visibles en los botones S1/S2/S9."""
-        for toggle, panel in ((self.panel_s1_toggle, self._projects_panel),
-                              (self.panel_s2_toggle, self._database_panel)):
-            toggle.blockSignals(True)
-            toggle.setChecked(not panel.isHidden())
-            toggle.setEnabled(not self._editor_maximized)
-            toggle.blockSignals(False)
-        if getattr(self, "panel_s9_toggle", None) is not None:
-            self.panel_s9_toggle.blockSignals(True)
-            self.panel_s9_toggle.setChecked(self.history_toggle.isChecked())
-            self.panel_s9_toggle.blockSignals(False)
-        self.editor_maximize_btn.blockSignals(True)
-        self.editor_maximize_btn.setChecked(self._editor_maximized)
-        self.editor_maximize_btn.blockSignals(False)
-
-    def _set_splitter_panel_visible(self, panel, index, visible, width_attr, default_width):
-        """Ocultar o reponer un panel del divisor guardando su ancho."""
-        if panel.isHidden() == (not visible):
-            self._sync_panel_toggles()
-            return
-        if visible:
-            panel.show()
-            width = max(120, int(getattr(self, width_attr) or default_width))
-            sizes = self.workspace_splitter.sizes()
-            sizes[index] = width
-            sizes[2] = max(1, sizes[2] - width)
-            self.workspace_splitter.setSizes(sizes)
-        else:
-            sizes = self.workspace_splitter.sizes()
-            if len(sizes) > index and sizes[index] > 0:
-                setattr(self, width_attr, sizes[index])
-            panel.hide()
-        self._sync_panel_toggles()
-
-    def set_projects_visible(self, visible):
-        """Mostrar / ocultar el panel de proyectos (S1)."""
-        self._set_splitter_panel_visible(
-            self._projects_panel, 0, bool(visible),
-            "_projects_width", PROJECTS_BASE_WIDTH)
-
-    def set_database_visible(self, visible):
-        """Mostrar / ocultar el panel de base de datos (S2)."""
-        self._set_splitter_panel_visible(
-            self._database_panel, 1, bool(visible),
-            "_database_width", 220)
-
-    def set_editor_maximized(self, maximized):
-        """Maximizar el editor: oculta S1, S2 y S9; restaura al salir."""
-        maximized = bool(maximized)
-        if maximized == self._editor_maximized:
-            self._sync_panel_toggles()
-            return
-        self._editor_maximized = maximized
-        if maximized:
-            self._maximized_memory = {
-                "projects": not self._projects_panel.isHidden(),
-                "database": not self._database_panel.isHidden(),
-                "history": self.history_toggle.isChecked(),
-            }
-            self.set_projects_visible(False)
-            self.set_database_visible(False)
-            if self.history_toggle.isChecked():
-                self.history_toggle.setChecked(False)
-            else:
-                self.set_history_visible(False)
-        else:
-            memory = self._maximized_memory or {}
-            if memory.get("projects", True):
-                self.set_projects_visible(True)
-            if memory.get("database", True):
-                self.set_database_visible(True)
-            if memory.get("history", True) != self.history_toggle.isChecked():
-                self.history_toggle.setChecked(memory.get("history", True))
-        self._maximized_memory = {} if not maximized else self._maximized_memory
-        self._sync_panel_toggles()
-
-    def set_projects_wide(self, wide):
-        """Expandir 30% la sección de proyectos o volver a su ancho original."""
-        sizes = self.workspace_splitter.sizes()
-        if len(sizes) < 3:
-            return
-        target = round(PROJECTS_BASE_WIDTH * PROJECTS_WIDE_FACTOR) if wide else PROJECTS_BASE_WIDTH
-        delta = target - sizes[0]
-        sizes[0] = target
-        sizes[2] = max(1, sizes[2] - delta)
-        self.workspace_splitter.setSizes(sizes)
-
     def toggle_history_from_elapsed(self):
         """El contador de tiempo actúa como toggle del panel de ejecuciones."""
         self.history_toggle.setChecked(not self.history_toggle.isChecked())
 
     def set_history_visible(self, visible):
-        sizes = self.workspace_splitter.sizes()
-        if not visible and sizes[3] > 0:
-            self._history_panel_width = sizes[3]
+        sizes = self.content_splitter.sizes()
+        if not visible and sizes[1] > 0:
+            self._history_panel_width = sizes[1]
         self.history_panel.setVisible(visible)
-        if visible and sizes[3] == 0:
-            width = min(self._history_panel_width, max(100, sizes[2] // 2))
-            sizes[3] = width
-            sizes[2] = max(1, sizes[2] - width)
-            self.workspace_splitter.setSizes(sizes)
-        self.history_show_button.blockSignals(True)
-        self.history_show_button.setChecked(visible)
-        self.history_show_button.setText("»" if visible else "«")
-        self.history_show_button.blockSignals(False)
+        if visible and sizes[1] == 0:
+            width = min(self._history_panel_width, max(100, sizes[0] // 2))
+            sizes[1] = width
+            sizes[0] = max(1, sizes[0] - width)
+            self.content_splitter.setSizes(sizes)
+        self._app.sync_history_chrome(self)
 
     def sync_history_visibility(self, position, index):
-        width = self.workspace_splitter.sizes()[3]
+        width = self.content_splitter.sizes()[1]
         if width:
             self._history_panel_width = width
         elif self.history_toggle.isChecked():
             self.history_toggle.setChecked(False)
     
-    def create_audit_tab(self):
-        """Create audit log tab"""
-        container = QWidget()
-        layout = QVBoxLayout(container)
-        
-        layout.addWidget(QLabel("📋 AUDIT LOG"))
-        
-        self.audit_table = QTableWidget()
-        self.audit_table.setColumnCount(8)
-        self.audit_table.setHorizontalHeaderLabels(["Timestamp", "User", "Server", "Database", "Query", "Status", "Duration (ms)", "Rows"])
-        layout.addWidget(self.audit_table)
-        
-        return container
-    
-    def create_settings_tab(self):
-        container = QWidget()
-        layout = QVBoxLayout(container)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.addWidget(QLabel("⚙️ CONFIGURACIÓN"))
-        saved = self.config.get("settings.query", {})
-        try:
-            self._saved_query_settings = validate_settings(saved)
-        except ValueError as error:
-            self._saved_query_settings = dict(QUERY_DEFAULTS)
-            QTimer.singleShot(0, lambda message=str(error): self.log_message(
-                f"❌ {message} Se usan limites protectores; revisa Configuracion."))
-        self.update_query_policy_label()
-        layout.addWidget(QLabel("Resultados y proteccion del equipo"))
-        perf_layout = QVBoxLayout()
-        self.limit_rows_check = QCheckBox("Limitar registros (desmarcado = sin limite de filas)")
-        self.limit_disk_check = QCheckBox("Limitar espacio de captura en disco")
-        self.ram_limit_check = QCheckBox("Limitar RAM del sistema (%)")
-        for control, key in ((self.limit_rows_check, "limit_rows"),
-                             (self.limit_disk_check, "limit_disk"),
-                             (self.ram_limit_check, "ram_enabled")):
-            control.setChecked(self._saved_query_settings[key])
-            perf_layout.addWidget(control)
-        timeout_layout = QHBoxLayout()
-        timeout_layout.addWidget(QLabel("Query Timeout (segundos):"))
-        self.timeout_spin = QSpinBox()
-        self.timeout_spin.setRange(1, 3600)
-        self.timeout_spin.setValue(self._saved_query_settings["timeout"])
-        timeout_layout.addWidget(self.timeout_spin)
-        perf_layout.addLayout(timeout_layout)
-        for name, attribute, minimum, maximum, key in (
-            ("Captura: limite MiB", "disk_size_spin", 16, 1_048_576, "disk_mib"),
-            ("Limite de registros por resultado", "disk_rows_spin", 1, 2_000_000_000, "rows"),
-            ("RAM sistema: umbral %", "ram_percent_spin", 10, 95, "ram_percent"),
-            ("Captura: timeout segundos", "disk_timeout_spin", 30, 86400, "disk_timeout"),
-        ):
-            line = QHBoxLayout()
-            line.addWidget(QLabel(name))
-            control = QSpinBox()
-            control.setRange(minimum, maximum)
-            control.setValue(self._saved_query_settings[key])
-            setattr(self, attribute, control)
-            line.addWidget(control)
-            perf_layout.addLayout(line)
-        layout.addLayout(perf_layout)
-        for check, spin in ((self.limit_rows_check, self.disk_rows_spin),
-                            (self.limit_disk_check, self.disk_size_spin),
-                            (self.ram_limit_check, self.ram_percent_spin)):
-            spin.setEnabled(check.isChecked())
-            check.toggled.connect(spin.setEnabled)
-        note = QLabel(
-            "Sin limite / mas de 1.000 filas / control RAM: Run usa disco desde el inicio "
-            "para SELECT independientes, con paginas configurables (500 filas por defecto).\n"
-            "RAM = uso activo + cableado + comprimido del sistema en macOS. "
-            "90% deja poco margen; recomendado 80%.\n"
-            "Si el umbral persiste aun usando disco, se cancela. Siempre quedan activos "
-            "el vigilante del proceso, la reserva de disco y los limites de cada pagina.\n"
-            f"Las capturas automaticas permanecen en {CAPTURES_DIRECTORY}, sin cifrar. "
-            "No se eliminan al limpiar resultados.\n"
-            "Los ajustes se aplican a nuevas ejecuciones despues de Guardar. "
-            "Auditoria y protecciones internas permanecen activas; resultados sin cache.")
-        note.setWordWrap(True)
-        layout.addWidget(note)
-        self.clean_captures_btn = QPushButton("Limpiar archivos de captures...")
-        self.clean_captures_btn.clicked.connect(self.clean_capture_files)
-        layout.addWidget(self.clean_captures_btn)
-        self.settings_status = QLabel("")
-        self.settings_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
-        layout.addWidget(self.settings_status)
-        layout.addStretch()
-        save_btn = QPushButton("💾 Guardar Configuración")
-        save_btn.clicked.connect(self.save_settings)
-        save_btn.setStyleSheet("QPushButton { background-color: #4CAF50; color: white; padding: 10px; border-radius: 4px; font-weight: bold; }")
-        layout.addWidget(save_btn)
-        
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(container)
-        return scroll
-
     def update_query_policy_label(self):
-        settings = self._saved_query_settings
+        settings = self._app._saved_query_settings
         text = f"Limite: {settings['rows']:,}" if settings["limit_rows"] else "Sin limite de filas"
         if settings["ram_enabled"]:
             text += f" | RAM {settings['ram_percent']}%"
@@ -2254,314 +2086,6 @@ class CloudSqlOpsApp(QMainWindow):
         self.policy_label.setToolTip(
             "Politica guardada para nuevas ejecuciones. Los limites de paginas, "
             "timeout, disco y seguridad siguen activos.")
-
-    def save_settings(self):
-        values = validate_settings({
-            "limit_rows": self.limit_rows_check.isChecked(),
-            "rows": self.disk_rows_spin.value(),
-            "limit_disk": self.limit_disk_check.isChecked(),
-            "disk_mib": self.disk_size_spin.value(),
-            "ram_enabled": self.ram_limit_check.isChecked(),
-            "ram_percent": self.ram_percent_spin.value(),
-            "timeout": self.timeout_spin.value(),
-            "disk_timeout": self.disk_timeout_spin.value(),
-        })
-        if not self.config.save_query_settings(values):
-            self.settings_status.setText("Error al guardar; se conservan los ajustes anteriores.")
-            self.log_message("❌ No se pudo guardar la configuracion.")
-            return
-        self._saved_query_settings = values
-        self.update_query_policy_label()
-        self.settings_status.setText("Configuracion guardada. Se aplica a nuevas ejecuciones.")
-        self.log_message("✅ Configuracion guardada.")
-    
-    def show_connection_dialog(self):
-        """Mostrar diálogo de conexión"""
-        dialog = ServerConnectionDialog(self.config, self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.current_connection = dialog.result_data
-            self.update_connection_info()
-            self.database_tree.load_database_objects(self.current_connection)
-            self.log_message(f"✅ Conectado a {self.current_connection['alias']} ({self.current_connection['database']})")
-    
-    def update_connection_info(self):
-        """Actualizar label de conexión"""
-        if self.current_connection:
-            info = f"✅ {self.current_connection['alias']} | {self.current_connection['database']} ({self.current_connection['env']})"
-            # Color según ambiente
-            if self.current_connection['env'] == 'PROD':
-                color = "#ffcdd2"  # Rojo claro
-                text_color = "#c62828"  # Rojo oscuro
-            elif self.current_connection['env'] == 'CERT':
-                color = "#fff9c4"  # Amarillo
-                text_color = "#f57f17"  # Naranja
-            else:
-                color = "#c8e6c9"  # Verde claro
-                text_color = "#2e7d32"  # Verde oscuro
-            
-            self.connection_info_label.setText(info)
-            self.connection_info_label.setStyleSheet(f"QLabel {{ background: {color}; color: {text_color}; padding: 8px; border: 2px solid {text_color}; border-radius: 4px; font-weight: bold; }}")
-            self.setWindowTitle(f"SQLPlanLab - {self.current_connection['alias']} ({self.current_connection['env']})")
-            # Actualizar status bar
-            self.statusBar().showMessage(f"✅ Conectado: {self.current_connection['alias']} | {self.current_connection['database']}")
-        else:
-            self.connection_info_label.setText("🔴 Desconectado")
-            self.connection_info_label.setStyleSheet("QLabel { background: #ffebee; color: #b71c1c; padding: 8px; border: 2px solid #b71c1c; border-radius: 4px; font-weight: bold; }")
-            self.statusBar().showMessage("🔴 Desconectado")
-
-    def connection_detail_rows(self):
-        connection = self.current_connection or {}
-        fields = [
-            ("Alias", "alias"),
-            ("Servidor", "host"),
-            ("Base de datos", "database"),
-            ("Ambiente", "env"),
-            ("Subscription", "subscription"),
-            ("Resource group", "resource_group"),
-            ("Autenticación", "auth_method"),
-            ("Usuario SQL", "sql_user"),
-            # Nota: sql_password jamás se incluye (solo memoria, no se muestra).
-        ]
-        return [(label, str(connection.get(key))) for label, key in fields if connection.get(key)]
-
-    def show_connection_details(self):
-        if not self.current_connection:
-            QMessageBox.information(self, "Datos de conexión", "Sin conexión activa.")
-            return
-        rows = self.connection_detail_rows()
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Datos de conexión")
-        dialog.setMinimumWidth(520)
-        layout = QVBoxLayout(dialog)
-        clipboard = QApplication.clipboard()
-        for label_text, value in rows:
-            row = QHBoxLayout()
-            label = QLabel(f"{label_text}:")
-            label.setMinimumWidth(110)
-            field = QLineEdit(value)
-            field.setReadOnly(True)
-            field.setObjectName(f"connection_field_{label_text}")
-            copy_button = QPushButton("Copiar")
-            copy_button.clicked.connect(lambda _=False, text=value: clipboard.setText(text))
-            row.addWidget(label)
-            row.addWidget(field, 1)
-            row.addWidget(copy_button)
-            layout.addLayout(row)
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
-        copy_all = QPushButton("Copiar todo")
-        all_text = "\n".join(f"{label}: {value}" for label, value in rows)
-        copy_all.clicked.connect(lambda: clipboard.setText(all_text))
-        close_button = QPushButton("Cerrar")
-        close_button.clicked.connect(dialog.close)
-        buttons.addWidget(copy_all)
-        buttons.addWidget(close_button)
-        layout.addLayout(buttons)
-        self.connection_details_dialog = dialog
-        dialog.show()
-
-    def show_project_context_menu(self, position):
-        """Menú contextual del árbol de proyectos (clic derecho)."""
-        item = self.projects_tree.itemAt(position)
-        menu = QMenu(self)
-        if item is None:
-            menu.addAction("➕ Nueva carpeta", self.create_new_project)
-            menu.addAction("↕ Expandir todo", self.projects_tree.expandAll)
-            menu.addAction("↕ Contraer todo", self.projects_tree.collapseAll)
-            menu.addSeparator()
-            menu.addAction("🔃 Actualizar", self.projects_tree.load_projects)
-        else:
-            data = item.data(0, Qt.ItemDataRole.UserRole) or (None, None)
-            if data[0] == "project":
-                menu.addSection("Carpeta")
-                menu.addAction("📄 Nuevo archivo SQL",
-                               lambda: self.create_new_sql_file(item))
-                menu.addAction("✏️ Renombrar carpeta",
-                               lambda: self.rename_project_item(item))
-                menu.addAction("🔍 Mostrar en Finder",
-                               lambda: self.open_in_finder(item))
-                menu.addSeparator()
-                menu.addAction("🗑️ Eliminar carpeta",
-                               lambda: self.delete_project_item(item))
-            elif data[0] == "file":
-                menu.addSection("Archivo")
-                menu.addAction("📂 Abrir",
-                               lambda: self.on_project_item_selected(item, 0))
-                menu.addAction("✏️ Renombrar archivo",
-                               lambda: self.rename_project_item(item))
-                menu.addAction("🔍 Mostrar en Finder",
-                               lambda: self.open_in_finder(item))
-                menu.addSeparator()
-                menu.addAction("🗑️ Eliminar archivo",
-                               lambda: self.delete_project_item(item))
-            else:
-                return
-        menu.exec(self.projects_tree.viewport().mapToGlobal(position))
-
-    def on_project_item_selected(self, item, column):
-        """Al hacer doble click en archivo SQL"""
-        data = item.data(0, Qt.ItemDataRole.UserRole)
-        if data and data[0] == "file":
-            try:
-                file_path = data[1]
-                self.perform_auto_save()
-                if self._dirty_files:
-                    self.log_message("No se cambio de archivo: no se pudieron guardar los cambios pendientes.")
-                    return
-                with open(file_path, 'r', encoding='utf-8') as f:
-                    content = f.read()
-                self.current_file = file_path  # Store current file
-                self.query_editor.setPlainText(content)
-                # Remove from dirty list since we just loaded it
-                if file_path in self._dirty_files:
-                    self._dirty_files.remove(file_path)
-                self.log_message(f"📄 Abierto: {item.text(0)}")
-                self.refresh_capture_history()
-            except Exception as e:
-                self.log_message(f"❌ Error al abrir archivo: {str(e)}")
-
-    def create_new_project(self):
-        """Crear nueva carpeta de proyecto (diálogo con padre real)."""
-        name, ok = QInputDialog.getText(self, "Nueva Carpeta", "Nombre del proyecto:")
-        if not ok:
-            return
-        try:
-            path, created = self.projects_tree.create_project(name)
-        except (ValueError, OSError) as error:
-            self.log_message(f"❌ No se pudo crear la carpeta: {error}")
-            return
-        if created:
-            self.log_message(f"📁 Carpeta creada: {self.project_display_path(path)}")
-        else:
-            self.log_message(f"📁 La carpeta ya existía: {self.project_display_path(path)}")
-
-    def create_new_sql_file(self, item=None):
-        """Crear nuevo archivo SQL en el proyecto dado o seleccionado."""
-        if isinstance(item, bool):
-            # Conectado directo a clicked(bool): el flag no es un item.
-            item = None
-        selected = self.projects_tree.selectedItems()
-        target = item if item is not None else (selected[0] if selected else None)
-        if target is None:
-            self.log_message("❌ Selecciona un proyecto primero")
-            return
-        project_item = self.projects_tree.project_item_of(target)
-        data = project_item.data(0, Qt.ItemDataRole.UserRole) if project_item else None
-        if not data or data[0] != "project":
-            self.log_message("❌ Selecciona un proyecto (carpeta)")
-            return
-        filename, ok = QInputDialog.getText(self, "Nuevo archivo SQL",
-                                            "Nombre del archivo (.sql):")
-        if not ok:
-            return
-        try:
-            path, created = self.projects_tree.create_sql_file(project_item, filename)
-        except (ValueError, OSError) as error:
-            self.log_message(f"❌ No se pudo crear el archivo: {error}")
-            return
-        if created:
-            self.log_message(f"✅ Archivo SQL creado: {self.project_display_path(path)}")
-        else:
-            self.log_message(f"📄 El archivo ya existía (no se sobrescribió): "
-                             f"{self.project_display_path(path)}")
-
-    def open_in_finder(self, item):
-        """Revelar el archivo o carpeta del proyecto en Finder."""
-        data = item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
-        if not isinstance(data, (tuple, list)) or len(data) != 2:
-            self.log_message("❌ Selecciona un archivo o carpeta para mostrar en Finder.")
-            return
-        kind, path = data
-        if kind not in ("file", "project") or not path:
-            self.log_message("❌ Selecciona un archivo o carpeta para mostrar en Finder.")
-            return
-        shown = self.project_display_path(path)
-        if kind == "project":
-            if os.path.isdir(path) and QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
-                self.log_message(f"🔍 Carpeta mostrada en Finder: {shown}")
-            else:
-                self.log_message(f"❌ No se pudo mostrar en Finder: {shown}")
-            return
-        if reveal_in_file_manager(path):
-            self.log_message(f"🔍 Mostrado en Finder: {shown}")
-        else:
-            self.log_message(f"❌ No se pudo mostrar en Finder: {shown}")
-
-    def delete_project_item(self, item):
-        """Eliminar carpeta o archivo con confirmación."""
-        data = item.data(0, Qt.ItemDataRole.UserRole) or (None, None)
-        kind, path = data
-        label = "la carpeta y todo su contenido" if kind == "project" else "el archivo"
-        shown = self.project_display_path(path)
-        answer = QMessageBox.question(
-            self, "Eliminar",
-            f"¿Eliminar {label}?\n{shown}\nEsta acción no se puede deshacer.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No)
-        if answer != QMessageBox.StandardButton.Yes:
-            return
-        try:
-            _, deleted_path = self.projects_tree.delete_item(item)
-        except (ValueError, OSError) as error:
-            self.log_message(f"❌ No se pudo eliminar: {error}")
-            return
-        if deleted_path == getattr(self, "current_file", None):
-            self.current_file = None
-        self.log_message(f"🗑️ Eliminado: {self.project_display_path(deleted_path)}")
-
-    def project_display_path(self, path):
-        """Ruta corta del archivo: relativa a proyectos, sin el home."""
-        projects_dir = getattr(self.projects_tree, "projects_dir", "")
-        return project_display_path(path, projects_dir)
-
-    def rename_project_item(self, item=None):
-        """Renombrar archivo o carpeta del árbol con validación."""
-        selected = self.projects_tree.selectedItems()
-        target = item if item is not None else (selected[0] if selected else None)
-        if target is None:
-            self.log_message("❌ Selecciona un archivo o carpeta para renombrar")
-            return
-        data = target.data(0, Qt.ItemDataRole.UserRole) or (None, None)
-        if not data or data[0] not in ("file", "project"):
-            self.log_message("❌ Selecciona un archivo o carpeta para renombrar")
-            return
-        current = target.text(0)
-        current = current[2:] if current[:2] in ("📄 ", "📁 ") else current
-        name, ok = QInputDialog.getText(self, "Renombrar",
-                                        "Nuevo nombre:", text=current)
-        if not ok:
-            return
-        try:
-            kind, old_path, new_path = self.projects_tree.rename_item(target, name)
-        except (ValueError, OSError) as error:
-            self.log_message(f"❌ No se pudo renombrar: {error}")
-            return
-        self._sync_open_path_after_rename(old_path, new_path)
-        self.log_message(f"✏️ Renombrado ({kind}): "
-                         f"{self.project_display_path(old_path)} → "
-                         f"{self.project_display_path(new_path)}")
-
-    def _sync_open_path_after_rename(self, old_path, new_path):
-        """Actualiza el archivo abierto y pendientes si vivían en la ruta renombrada."""
-        updated = False
-        current = getattr(self, "current_file", None)
-        if current:
-            if current == old_path:
-                self.current_file = new_path
-                updated = True
-            elif current.startswith(old_path + os.sep):
-                self.current_file = new_path + current[len(old_path):]
-                updated = True
-        if updated and hasattr(self, "_dirty_files"):
-            fixed = []
-            for pending in self._dirty_files:
-                if pending == old_path:
-                    fixed.append(new_path)
-                elif pending.startswith(old_path + os.sep):
-                    fixed.append(new_path + pending[len(old_path):])
-                else:
-                    fixed.append(pending)
-            self._dirty_files = fixed
 
     def update_run_scope(self):
         selected = self.query_editor.textCursor().hasSelection()
@@ -2594,7 +2118,7 @@ class CloudSqlOpsApp(QMainWindow):
             self.log_message("❌ La query está vacía")
             self.result_tabs.setCurrentWidget(self.messages_log)
             return
-        settings = self._saved_query_settings
+        settings = self._app._saved_query_settings
         protected_fallback = False
         if not settings["limit_rows"] or settings["rows"] > 1000 or settings["ram_enabled"]:
             if len(query_text) > 200_000:
@@ -2662,7 +2186,7 @@ class CloudSqlOpsApp(QMainWindow):
         self.plan_widget.reset()
         self.start_sql_task(dict(self.current_connection, query=query_text, operation="plan",
                                  plan_mode=mode,
-                                 timeout=self._saved_query_settings["timeout"]))
+                                 timeout=self._app._saved_query_settings["timeout"]))
 
     def show_plan_result(self, result, context):
         """Mostrar el plan devuelto por el worker en la pestaña Plan."""
@@ -2782,7 +2306,7 @@ class CloudSqlOpsApp(QMainWindow):
             self.log_message("No hay SQL para analizar.")
             return
         self.start_sql_task(dict(self.current_connection, query=sql, operation="analysis",
-                                 timeout=self._saved_query_settings["timeout"]))
+                                 timeout=self._app._saved_query_settings["timeout"]))
         self.result_tabs.setCurrentIndex(1)
 
     def capture_query_to_disk(self, automatic=False):
@@ -2829,7 +2353,7 @@ class CloudSqlOpsApp(QMainWindow):
         self._disk_path = path
         self._disk_context = dict(self.current_connection, query=sql)
         self._disk_state = "running"
-        settings = self._saved_query_settings
+        settings = self._app._saved_query_settings
         self.start_sql_task(dict(self.current_connection, query=sql, operation="disk", path=path,
                                  disk_bytes=settings["disk_mib"] * 1024 * 1024
                                  if settings["limit_disk"] else 0,
@@ -2934,43 +2458,6 @@ class CloudSqlOpsApp(QMainWindow):
         except (OSError, sqlite3.Error) as error:
             self.log_message(f"No se pudo actualizar el historial de la captura: {error}")
         self.refresh_capture_history()
-
-    def clean_capture_files(self):
-        if any(process is not None for process in (
-                self.query_process, self.page_process, self.export_process,
-                self.history_process, self.cleanup_process)):
-            message = "Espera a que terminen las operaciones antes de limpiar capturas."
-            self.settings_status.setText(message)
-            self.log_message(message)
-            return
-        answer = QMessageBox.question(
-            self, "Eliminar capturas guardadas",
-            f"Se eliminaran permanentemente los archivos .cloudsql de:\n{CAPTURES_DIRECTORY}\n\n"
-            "Tambien desapareceran sus ejecuciones del historial. Los archivos SQL y las "
-            "capturas guardadas fuera de esta carpeta no se eliminan. Esta accion no se puede deshacer.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No)
-        if answer != QMessageBox.StandardButton.Yes:
-            return
-        self.clean_captures_btn.setEnabled(False)
-        self.settings_status.setText("Limpiando capturas...")
-
-        def cleaned(result):
-            if self._disk_path and not Path(self._disk_path).exists():
-                self.clear_results()
-            message = f"Capturas eliminadas: {result['removed']}."
-            if result["errors"]:
-                message = "Limpieza parcial. " + message + " Errores: " + "; ".join(result["errors"])
-            self.settings_status.setText(message)
-            self.log_message(message)
-            self._history_generation += 1
-            self.execution_list.clear()
-            self.show_history_metadata(None)
-            QTimer.singleShot(0, self.refresh_capture_history)
-
-        self.start_document_worker("cleanup_process", "capture_history.py",
-                                   {"operation": "clean", "folder": str(CAPTURES_DIRECTORY)},
-                                   cleaned, 60000)
 
     def update_disk_controls(self):
         for action in (self.disk_previous, self.disk_next, self.disk_refresh,
@@ -3095,7 +2582,7 @@ class CloudSqlOpsApp(QMainWindow):
                                   border: 0px; border-right: 1px solid #d4dce5;
                                   border-bottom: 2px solid #0078d4; font-weight: bold; }
         """)
-        self.bind_shortcut(table, QKeySequence.StandardKey.Copy,
+        bind_shortcut(table, QKeySequence.StandardKey.Copy,
                            lambda: self.copy_results("plain"))
         return table, model
 
@@ -3195,7 +2682,7 @@ class CloudSqlOpsApp(QMainWindow):
             self.log_message(f"❌ Conteo no válido: {error}")
             return
         self.start_sql_task(dict(self._result_context, query=sql, operation="count",
-                                 result_index=index, timeout=self._saved_query_settings["timeout"]))
+                                 result_index=index, timeout=self._app._saved_query_settings["timeout"]))
 
     def start_sql_task(self, context):
         if context.get("operation") in ("preview", "disk", "plan", "analysis", "full_export"):
@@ -3213,7 +2700,7 @@ class CloudSqlOpsApp(QMainWindow):
         self.execute_btn.setEnabled(False)
         self.plan_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
-        self.connection_btn.setEnabled(False)
+        self._app.connection_btn.setEnabled(False)
         self.count_btn.setEnabled(False)
         self.start_loading_animation()
         self.elapsed_label.set_elapsed(0, 0, 0)
@@ -3245,6 +2732,7 @@ class CloudSqlOpsApp(QMainWindow):
         process.errorOccurred.connect(self.on_query_process_error)
         self.query_timer.start(context["timeout"] * 1000)
         process.start()
+        self._refresh_title()
 
     def send_query_request(self):
         if self.query_process is not None:
@@ -3458,7 +2946,7 @@ class CloudSqlOpsApp(QMainWindow):
             self.execute_btn.setEnabled(True)
             self.plan_btn.setEnabled(True)
             self.cancel_btn.setEnabled(False)
-            self.connection_btn.setEnabled(True)
+            self._app.connection_btn.setEnabled(True)
             self.count_btn.setEnabled(bool(self._result_sets))
             if context["operation"] == "disk":
                 self.refresh_disk_page()
@@ -3467,47 +2955,10 @@ class CloudSqlOpsApp(QMainWindow):
             self.elapsed_timer.stop()
             self.update_elapsed_time()
             self._set_elapsed_frame("#9e9e9e")
+            self._refresh_title()
             if getattr(self, "_close_after_query", False):
-                QTimer.singleShot(0, self.close)
+                QTimer.singleShot(0, self._app.close)
 
-    def closeEvent(self, event):
-        for attribute in ("cleanup_process", "history_process"):
-            process = getattr(self, attribute)
-            if process is not None:
-                self._close_after_document = True
-                if attribute == "history_process":
-                    process.kill()
-                else:
-                    self.log_message("Espera a que termine la limpieza antes de cerrar.")
-                event.ignore()
-                return
-        if self.page_process is not None:
-            self._close_after_document = True
-            self.page_process.kill()
-            event.ignore()
-            return
-        if self.export_process is not None:
-            self._close_after_document = True
-            self.log_message("Espera a que termine la exportacion antes de cerrar.")
-            event.ignore()
-            return
-        if self.editor_process is not None:
-            self._close_after_document = True
-            self.editor_process.kill()
-            event.ignore()
-            return
-        if self.query_process is not None:
-            self._close_after_query = True
-            self.cancel_query()
-            event.ignore()
-            return
-        if self.database_tree.process is not None:
-            self.database_tree.cancel_loading()
-            event.ignore()
-            QTimer.singleShot(50, self.close)
-            return
-        super().closeEvent(event)
-    
     def validate_query(self):
         """Validate query"""
         self.log_message("✓ Validating query...")
@@ -3589,7 +3040,7 @@ class CloudSqlOpsApp(QMainWindow):
             except (ValueError, KeyError, TypeError) as error:
                 self.log_message(f"❌ {error}")
                 if attribute == "cleanup_process":
-                    self.settings_status.setText(f"Error al limpiar capturas: {error}")
+                    self._app.settings_status.setText(f"Error al limpiar capturas: {error}")
             finally:
                 temporary = request.get("temporary")
                 if temporary and os.path.exists(temporary):
@@ -3601,9 +3052,10 @@ class CloudSqlOpsApp(QMainWindow):
             if attribute == "page_process":
                 self.update_disk_controls()
             if attribute == "cleanup_process":
-                self.clean_captures_btn.setEnabled(True)
+                self._app.clean_captures_btn.setEnabled(True)
+            self._refresh_title()
             if getattr(self, "_close_after_document", False):
-                QTimer.singleShot(0, self.close)
+                QTimer.singleShot(0, self._app.close)
 
         def started():
             timer.start(timeout_ms)
@@ -3621,6 +3073,7 @@ class CloudSqlOpsApp(QMainWindow):
         process.setProgram(sys.executable)
         process.setArguments([str(Path(__file__).parent / "python" / script)])
         process.start()
+        self._refresh_title()
     
     def clear_query(self):
         """Clear query editor"""
@@ -3818,31 +3271,7 @@ class CloudSqlOpsApp(QMainWindow):
         if not path.is_file():
             self.log_message(f"❌ No existe el archivo de origen: {source}")
             return
-        try:
-            self.perform_auto_save()
-            if self._dirty_files:
-                self.log_message("No se abrió el origen: no se pudieron guardar los cambios pendientes.")
-                return
-            with open(path, 'r', encoding='utf-8') as handle:
-                content = handle.read()
-            self.current_file = str(path)
-            self.query_editor.setPlainText(content)
-            if str(path) in self._dirty_files:
-                self._dirty_files.remove(str(path))
-            item = self.projects_tree.find_file_item(str(path))
-            if item is not None:
-                if self._editor_maximized:
-                    self.set_editor_maximized(False)
-                self.set_projects_visible(True)
-                parent = item.parent()
-                if parent is not None:
-                    self.projects_tree.expandItem(parent)
-                self.projects_tree.setCurrentItem(item)
-                self.projects_tree.scrollToItem(item)
-            self.log_message(f"📄 Origen cargado: {path.parent.name}/{path.name}")
-            self.refresh_capture_history()
-        except OSError as error:
-            self.log_message(f"❌ No se pudo abrir el origen: {error}")
+        self._app.open_file_in_tab(str(path))
 
     def _stages_reset(self):
         """Dejar la barra de etapas en reposo (sin ejecución)."""
@@ -4200,7 +3629,7 @@ class CloudSqlOpsApp(QMainWindow):
         temporary = self._export_temp_file(file_path, f".{kind}")
         if temporary is None:
             return
-        settings = self._saved_query_settings
+        settings = self._app._saved_query_settings
         self.start_sql_task(dict(
             self.current_connection, query=query_text, operation="full_export",
             kind=kind, path=file_path, temporary=temporary, timeout=600,
@@ -4214,20 +3643,6 @@ class CloudSqlOpsApp(QMainWindow):
         cursor.insertText(f"[{timestamp}] {message}\n")
         self.messages_log.setTextCursor(cursor)
         self.append_app_message(message, timestamp)
-
-    @staticmethod
-    def app_message_color(message):
-        """Color según tipo de mensaje (None = color por defecto)."""
-        text = (message or "").strip()
-        if text.startswith(("❌", "⛔")) or "Traceback" in text:
-            return QColor("#c62828")
-        if text.startswith("⚠️"):
-            return QColor("#b26a00")
-        if text.startswith("✅"):
-            return QColor("#2e7d32")
-        if text.startswith(("⏳", "🔍", "📋", "⭐", "📁", "🗑️", "🔃", "🛡️", "📄", "🔗", "🖥️")):
-            return QColor("#1565c0")
-        return None
 
     def append_app_message(self, message, timestamp=None):
         """Agregar mensaje a la sección MENSAJES en orden de aparición."""
@@ -4245,12 +3660,1043 @@ class CloudSqlOpsApp(QMainWindow):
             messages_list.takeItem(0)
         messages_list.scrollToBottom()
 
+    @staticmethod
+    def app_message_color(message):
+        """Color según tipo de mensaje (None = color por defecto)."""
+        text = (message or "").strip()
+        if text.startswith(("❌", "⛔")) or "Traceback" in text:
+            return QColor("#c62828")
+        if text.startswith("⚠️"):
+            return QColor("#b26a00")
+        if text.startswith("✅"):
+            return QColor("#2e7d32")
+        if text.startswith(("⏳", "🔍", "📋", "⭐", "📁", "🗑️", "🔃", "🛡️", "📄", "🔗", "🖥️")):
+            return QColor("#1565c0")
+        return None
+
     def clear_app_messages(self):
         """Limpiar la lista de mensajes del aplicativo."""
         if getattr(self, "app_messages_list", None) is not None:
             self.app_messages_list.clear()
             self.log_message("🗑️ Mensajes limpiados")
     
+class CloudSqlOpsApp(QMainWindow):
+    """Main application window"""
+    
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("SQLPlanLab - Azure SQL Query Manager")
+        self.setGeometry(100, 100, 1800, 1000)
+        if APP_ICON_PATH.exists():
+            self.setWindowIcon(QIcon(str(APP_ICON_PATH)))
+        
+        # Initialize backend managers
+        self.config = ConfigManager()
+        self.cache = CacheManager()
+        self.audit = AuditLogger()
+        
+        # Track current connection (global; cada pestaña ejecuta sobre ella)
+        self.current_connection = None
+        self._projects_width = PROJECTS_BASE_WIDTH
+        self._database_width = 220
+        self._editor_maximized = False
+        self._maximized_memory = {}
+        self._script_counter = 0
+        self._tabs_ready = False
+
+        # Setup UI
+        self.setup_ui()
+        self.setup_auto_save()
+        self.show_connection_dialog()
+    
+    def setup_ui(self):
+        """Setup the main UI"""
+        central = QWidget()
+        self.setCentralWidget(central)
+        layout = QVBoxLayout(central)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        self.tabs = QTabWidget()
+
+        session_container = QWidget()
+        session_layout = QHBoxLayout(session_container)
+        session_layout.setContentsMargins(0, 0, 0, 0)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+
+        # ===== LEFT PANEL: PROJECTS TREE =====
+        left_panel = QWidget()
+        left_layout = QVBoxLayout(left_panel)
+        left_layout.setContentsMargins(5, 5, 5, 5)
+        
+        projects_heading = QHBoxLayout()
+        projects_heading.setContentsMargins(0, 0, 0, 0)
+        projects_heading.addWidget(QLabel("📁 PROYECTOS"), 1)
+        self.hide_projects_btn = QToolButton()
+        self.hide_projects_btn.setText("«")
+        self.hide_projects_btn.setToolTip("Ocultar panel de proyectos (S1)")
+        self.hide_projects_btn.clicked.connect(lambda: self.set_projects_visible(False))
+        projects_heading.addWidget(self.hide_projects_btn)
+        left_layout.addLayout(projects_heading)
+        self.project_filter = QLineEdit()
+        self.project_filter.setPlaceholderText("🔍 Buscar en proyectos...")
+        self.project_filter.setClearButtonEnabled(True)
+        self.project_filter.setToolTip("Filtra carpetas y archivos por nombre")
+        left_layout.addWidget(self.project_filter)
+        tree_tools = QHBoxLayout()
+        tree_tools.setContentsMargins(0, 0, 0, 0)
+        self.expand_all_btn = QPushButton("⤢")
+        self.expand_all_btn.setToolTip("Expandir todo")
+        self.expand_all_btn.setFixedWidth(44)
+        tree_tools.addWidget(self.expand_all_btn)
+        self.collapse_all_btn = QPushButton("⤡")
+        self.collapse_all_btn.setToolTip("Contraer todo")
+        self.collapse_all_btn.setFixedWidth(44)
+        tree_tools.addWidget(self.collapse_all_btn)
+        self.projects_wide_btn = QPushButton("⇔")
+        self.projects_wide_btn.setCheckable(True)
+        self.projects_wide_btn.setToolTip("Ancho +30% (clic de nuevo para volver)")
+        self.projects_wide_btn.setFixedWidth(44)
+        tree_tools.addWidget(self.projects_wide_btn)
+        left_layout.addLayout(tree_tools)
+        self.projects_tree = ProjectTreeWidget()
+        self.projects_tree.itemDoubleClicked.connect(self.on_project_item_selected)
+        self.projects_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.projects_tree.customContextMenuRequested.connect(self.show_project_context_menu)
+        self.project_filter.textChanged.connect(self.projects_tree.apply_filter)
+        self.expand_all_btn.clicked.connect(lambda: self.projects_tree.expandAll())
+        self.collapse_all_btn.clicked.connect(lambda: self.projects_tree.collapseAll())
+        self.projects_wide_btn.toggled.connect(self.set_projects_wide)
+        left_layout.addWidget(self.projects_tree)
+        
+        # Crear carpeta button
+        new_project_btn = QPushButton("➕ Nueva Carpeta")
+        new_project_btn.clicked.connect(self.create_new_project)
+        left_layout.addWidget(new_project_btn)
+        
+        # Agregar archivo button
+        new_file_btn = QPushButton("📄 Nuevo Archivo SQL")
+        new_file_btn.clicked.connect(self.create_new_sql_file)
+        left_layout.addWidget(new_file_btn)
+        
+
+        # ===== MIDDLE PANEL: DATABASE TREE + CONNECTION BUTTON =====
+        middle_panel = QWidget()
+        middle_layout = QVBoxLayout(middle_panel)
+        middle_layout.setContentsMargins(5, 5, 5, 5)
+        
+        # Connection button
+        self.connection_btn = QPushButton("⚙️ Cambiar Conexión")
+        self.connection_btn.setStyleSheet("QPushButton { background-color: #2196F3; color: white; padding: 8px; border-radius: 4px; font-weight: bold; }")
+        self.connection_btn.clicked.connect(self.show_connection_dialog)
+        middle_layout.addWidget(self.connection_btn)
+        
+        # Current connection info
+        self.connection_info_label = ClickableLabel("🔴 Desconectado")
+        self.connection_info_label.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.connection_info_label.setToolTip("Ver datos de conexión")
+        self.connection_info_label.clicked.connect(self.show_connection_details)
+        self.connection_info_label.setStyleSheet("QLabel { background: #ffe0e0; padding: 8px; border: 1px solid #ff6b6b; border-radius: 4px; }")
+        middle_layout.addWidget(self.connection_info_label)
+        
+        # Database tree
+        database_heading = QHBoxLayout()
+        database_heading.setContentsMargins(0, 0, 0, 0)
+        database_heading.addWidget(QLabel("📊 BASE DE DATOS"), 1)
+        self.hide_database_btn = QToolButton()
+        self.hide_database_btn.setText("«")
+        self.hide_database_btn.setToolTip("Ocultar panel de base de datos (S2)")
+        self.hide_database_btn.clicked.connect(lambda: self.set_database_visible(False))
+        database_heading.addWidget(self.hide_database_btn)
+        middle_layout.addLayout(database_heading)
+        self.db_filter_input = QLineEdit()
+        self.db_filter_input.setPlaceholderText("🔍 Filtrar lo ya cargado...")
+        self.db_filter_input.setClearButtonEnabled(True)
+        self.db_filter_input.setToolTip("Filtra por nombre sobre la caché local (no consulta al servidor)")
+        middle_layout.addWidget(self.db_filter_input)
+        db_options_row = QHBoxLayout()
+        db_options_row.setContentsMargins(0, 0, 0, 0)
+        self.db_sort_combo = QComboBox()
+        self.db_sort_combo.addItem("Nombre A-Z", "name")
+        self.db_sort_combo.addItem("Esquema · nombre", "schema")
+        self.db_sort_combo.setToolTip("Orden de los objetos")
+        db_options_row.addWidget(self.db_sort_combo)
+        self.db_group_combo = QComboBox()
+        self.db_group_combo.addItem("Por tipo", "type")
+        self.db_group_combo.addItem("Por esquema", "schema")
+        self.db_group_combo.setToolTip("Agrupación raíz del árbol")
+        db_options_row.addWidget(self.db_group_combo)
+        middle_layout.addLayout(db_options_row)
+        self.database_tree = DatabaseTreeWidget()
+        middle_layout.addWidget(self.database_tree)
+        self.db_filter_input.textChanged.connect(self.database_tree.set_filter)
+        self.db_sort_combo.currentIndexChanged.connect(
+            lambda: self.database_tree.set_order(self.db_sort_combo.currentData()))
+        self.db_group_combo.currentIndexChanged.connect(
+            lambda: self.database_tree.set_group(self.db_group_combo.currentData()))
+        
+        self._projects_panel = left_panel
+        self._database_panel = middle_panel
+        splitter.addWidget(left_panel)
+        splitter.addWidget(middle_panel)
+        self.session_tabs = QTabWidget()
+        self.session_tabs.setDocumentMode(True)
+        self.session_tabs.setTabsClosable(True)
+        self.session_tabs.tabCloseRequested.connect(self.close_session_tab)
+        self.session_tabs.currentChanged.connect(self._on_session_changed)
+        splitter.addWidget(self.session_tabs)
+        splitter.setHandleWidth(7)
+        splitter.setCollapsible(0, True)
+        splitter.setCollapsible(1, True)
+        splitter.setCollapsible(2, False)
+        splitter.setStretchFactor(2, 1)
+        splitter.setSizes([PROJECTS_BASE_WIDTH, 220, 1050])
+        self.workspace_splitter = splitter
+        session_layout.addWidget(splitter)
+        self.history_show_button = QToolButton()
+        self.history_show_button.setCheckable(True)
+        self.history_show_button.setChecked(True)
+        self.history_show_button.setText("»")
+        self.history_show_button.setToolTip("Mostrar / ocultar historial de ejecuciones")
+        self.history_show_button.toggled.connect(self._toggle_current_history)
+        session_layout.addWidget(self.history_show_button, 0, Qt.AlignmentFlag.AlignTop)
+        self.tabs.addTab(session_container, "📄 Query Editor")
+
+        tabs_corner = QWidget()
+        corner_layout = QHBoxLayout(tabs_corner)
+        corner_layout.setContentsMargins(2, 0, 10, 0)
+        corner_layout.setSpacing(3)
+        self.panel_s1_toggle = QToolButton(tabs_corner)
+        self.panel_s1_toggle.setText("S1")
+        self.panel_s1_toggle.setCheckable(True)
+        self.panel_s1_toggle.setChecked(True)
+        self.panel_s1_toggle.setToolTip("Mostrar / ocultar panel de proyectos (S1)")
+        self.panel_s1_toggle.toggled.connect(self.set_projects_visible)
+        corner_layout.addWidget(self.panel_s1_toggle)
+        self.panel_s2_toggle = QToolButton(tabs_corner)
+        self.panel_s2_toggle.setText("S2")
+        self.panel_s2_toggle.setCheckable(True)
+        self.panel_s2_toggle.setChecked(True)
+        self.panel_s2_toggle.setToolTip("Mostrar / ocultar panel de base de datos (S2)")
+        self.panel_s2_toggle.toggled.connect(self.set_database_visible)
+        corner_layout.addWidget(self.panel_s2_toggle)
+        self.panel_s9_toggle = QToolButton(tabs_corner)
+        self.panel_s9_toggle.setText("S9")
+        self.panel_s9_toggle.setCheckable(True)
+        self.panel_s9_toggle.setChecked(True)
+        self.panel_s9_toggle.setToolTip("Mostrar / ocultar panel de ejecuciones (S9)")
+        self.panel_s9_toggle.toggled.connect(self._toggle_current_history)
+        corner_layout.addWidget(self.panel_s9_toggle)
+        self.editor_maximize_btn = QToolButton(tabs_corner)
+        self.editor_maximize_btn.setText("⛶")
+        self.editor_maximize_btn.setCheckable(True)
+        self.editor_maximize_btn.setChecked(False)
+        self.editor_maximize_btn.setToolTip("Maximizar editor: oculta S1, S2 y S9 (clic de nuevo para restaurar)")
+        self.editor_maximize_btn.toggled.connect(self.set_editor_maximized)
+        corner_layout.addWidget(self.editor_maximize_btn)
+        self.tabs.setCornerWidget(tabs_corner, Qt.Corner.TopLeftCorner)
+
+        self.tabs.addTab(self.create_audit_tab(), "📋 Audit Log")
+        self.tabs.addTab(self.create_settings_tab(), "⚙️ Settings")
+
+        layout.addWidget(self.tabs)
+
+        self.status_label = self.statusBar()
+        self.update_status()
+        self._new_session_tab(title="script1")
+        self._tabs_ready = True
+        self._sync_panel_toggles()
+
+    def setup_auto_save(self):
+        """Configurar auto-guardado de archivos .sql cada 5 segundos"""
+        self.auto_save_timer = QTimer()
+        self.auto_save_timer.timeout.connect(self._autosave_all)
+        self.auto_save_timer.start(5000)  # 5 segundos
+
+    def _autosave_all(self):
+        """Guardar los pendientes de las pestañas con auto-guardado activado."""
+        for tab in self.session_tabs_list():
+            if not tab._wants_autosave():
+                continue
+            try:
+                tab.perform_auto_save()
+            except OSError as error:
+                tab.log_message(f"❌ No se pudo auto-guardar: {error}")
+
+    # ===== PESTAÑAS DE SESION =====
+    def session_tabs_list(self):
+        """Pestañas de sesión reales (sin el botón +)."""
+        tabs = []
+        for index in range(self.session_tabs.count()):
+            widget = self.session_tabs.widget(index)
+            if isinstance(widget, QuerySessionTab):
+                tabs.append(widget)
+        return tabs
+
+    def active_tab(self):
+        """Pestaña de sesión actual (o la primera si cae en +)."""
+        widget = self.session_tabs.currentWidget()
+        if isinstance(widget, QuerySessionTab):
+            return widget
+        tabs = self.session_tabs_list()
+        return tabs[0] if tabs else None
+
+    def _new_session_tab(self, title=None, select=True):
+        """Crear una pestaña vacía (script en memoria)."""
+        if getattr(self, "_creating_tab", False):
+            return None
+        self._creating_tab = True
+        try:
+            self._script_counter += 1
+            name = title or f"script{self._script_counter}"
+            tab = QuerySessionTab(self)
+            tab.tab_name = name
+            tab.update_query_policy_label()
+            plus_index = self._plus_index()
+            if plus_index < 0:
+                plus = QWidget()
+                plus.setObjectName("plus_tab")
+                self.session_tabs.addTab(plus, "+")
+                plus_index = self.session_tabs.count() - 1
+            self.session_tabs.insertTab(plus_index, tab, name)
+            if select:
+                self.session_tabs.setCurrentWidget(tab)
+            return tab
+        finally:
+            self._creating_tab = False
+
+    def _plus_index(self):
+        for index in range(self.session_tabs.count()):
+            widget = self.session_tabs.widget(index)
+            if widget is not None and widget.objectName() == "plus_tab":
+                return index
+        return -1
+
+    def close_session_tab(self, index):
+        """Cerrar una pestaña (con resguardos de ejecución y sin guardar)."""
+        widget = self.session_tabs.widget(index)
+        if widget is None or widget.objectName() == "plus_tab":
+            return
+        if not isinstance(widget, QuerySessionTab):
+            self.session_tabs.removeTab(index)
+            widget.deleteLater()
+            return
+        if widget.is_busy():
+            widget.log_message("⚠️ Cancela la operación en curso antes de cerrar la pestaña.")
+            return
+        if widget._autosave_enabled:
+            widget.perform_auto_save()
+        if ((widget.current_file is None and widget.query_editor.toPlainText().strip())
+                or (widget.current_file and widget.is_modified())):
+            answer = QMessageBox.question(
+                self, "Cerrar pestaña",
+                f"La pestaña '{widget.tab_name}' tiene cambios sin guardar. ¿Cerrar de todos modos?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        self.session_tabs.removeTab(index)
+        widget.deleteLater()
+        if not self.session_tabs_list():
+            self._new_session_tab()
+        self._refresh_window_title()
+
+    def _on_session_changed(self, index):
+        widget = self.session_tabs.widget(index)
+        if widget is not None and widget.objectName() == "plus_tab":
+            self._new_session_tab()
+            return
+        self._refresh_window_title()
+        self._sync_panel_toggles()
+        if self._editor_maximized and isinstance(widget, QuerySessionTab):
+            widget.set_history_visible(False)
+
+    def open_file_in_tab(self, file_path):
+        """Abrir un SQL: enfoca su pestaña, reutiliza la actual si está
+        intacta (sin ejecutar ni modificar) o abre una nueva con marca."""
+        target = str(Path(file_path))
+        for tab in self.session_tabs_list():
+            if tab.current_file and os.path.abspath(tab.current_file) == os.path.abspath(target):
+                self.session_tabs.setCurrentWidget(tab)
+                self._select_project_item(target)
+                return tab
+        try:
+            with open(target, 'r', encoding='utf-8') as handle:
+                content = handle.read()
+        except OSError as error:
+            tab = self.active_tab()
+            if tab is not None:
+                tab.log_message(f"❌ No se pudo abrir el archivo: {error}")
+            return None
+        current = self.active_tab()
+        if current is not None and current.is_reusable():
+            current.load_file_into_tab(target)
+            self._select_project_item(target)
+            return current
+        tab = self._new_session_tab(title=Path(target).name)
+        tab.current_file = target
+        tab.query_editor.setPlainText(content)
+        if target in tab._dirty_files:
+            tab._dirty_files.remove(target)
+        tab.tab_name = Path(target).name
+        tab._apply_autosave_default()
+        tab._refresh_title()
+        self._refresh_window_title()
+        tab.log_message(f"📄 Abierto: {Path(target).parent.name}/{Path(target).name}")
+        tab.refresh_capture_history()
+        self._select_project_item(target)
+        return tab
+
+    def _select_project_item(self, file_path):
+        """Seleccionar el archivo en el árbol (revela S1 si hace falta)."""
+        if self._editor_maximized:
+            self.set_editor_maximized(False)
+        self.set_projects_visible(True)
+        item = self.projects_tree.find_file_item(str(file_path))
+        if item is None:
+            return
+        parent = item.parent()
+        if parent is not None:
+            self.projects_tree.expandItem(parent)
+        self.projects_tree.setCurrentItem(item)
+        self.projects_tree.scrollToItem(item)
+
+    def _toggle_current_history(self, checked=None):
+        tab = self.active_tab()
+        if tab is None:
+            return
+        if checked is None:
+            tab.history_toggle.setChecked(not tab.history_toggle.isChecked())
+        else:
+            tab.history_toggle.setChecked(bool(checked))
+
+    def sync_history_chrome(self, tab):
+        """Botón » y toggle S9 reflejan la pestaña activa."""
+        if tab is not self.active_tab():
+            return
+        visible = not tab.history_panel.isHidden()
+        self.history_show_button.blockSignals(True)
+        self.history_show_button.setChecked(visible)
+        self.history_show_button.setText("»" if visible else "«")
+        self.history_show_button.blockSignals(False)
+        self._sync_panel_toggles()
+
+    def _refresh_window_title(self):
+        base = "SQLPlanLab"
+        tab = self.active_tab()
+        title = f"{base} - {tab.tab_name}" if tab is not None else base
+        if self.current_connection:
+            title += f" - {self.current_connection['alias']} ({self.current_connection['env']})"
+        self.setWindowTitle(title)
+
+    def log_message(self, message):
+        """Bitácora de la app: va a la pestaña activa."""
+        tab = self.active_tab()
+        if tab is not None:
+            tab.log_message(message)
+
+    format_duration = QuerySessionTab.format_duration
+    app_message_color = QuerySessionTab.app_message_color
+
+    def _active_tab_or_none(self):
+        try:
+            tabs = object.__getattribute__(self, "session_tabs")
+        except AttributeError:
+            return None
+        if tabs is None:
+            return None
+        widget = tabs.currentWidget()
+        return widget if isinstance(widget, QuerySessionTab) else None
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        tab = self._active_tab_or_none()
+        if tab is not None and hasattr(tab, name):
+            return getattr(tab, name)
+        raise AttributeError(f"{type(self).__name__} has no attribute {name!r}")
+
+    def __setattr__(self, name, value):
+        if name in TAB_ATTRS:
+            try:
+                ready = object.__getattribute__(self, "_tabs_ready")
+            except AttributeError:
+                ready = False
+            if ready:
+                tab = self._active_tab_or_none()
+                if tab is not None:
+                    setattr(tab, name, value)
+                    return
+        object.__setattr__(self, name, value)
+
+    def _sync_panel_toggles(self):
+        """Reflejar qué paneles están visibles en los botones S1/S2/S9."""
+        current = self.active_tab()
+        for toggle, panel in ((self.panel_s1_toggle, self._projects_panel),
+                              (self.panel_s2_toggle, self._database_panel)):
+            toggle.blockSignals(True)
+            toggle.setChecked(not panel.isHidden())
+            toggle.setEnabled(not self._editor_maximized)
+            toggle.blockSignals(False)
+        if getattr(self, "panel_s9_toggle", None) is not None:
+            self.panel_s9_toggle.blockSignals(True)
+            self.panel_s9_toggle.setChecked(
+                current.history_toggle.isChecked() if current is not None else True)
+            self.panel_s9_toggle.setEnabled(not self._editor_maximized)
+            self.panel_s9_toggle.blockSignals(False)
+        self.history_show_button.blockSignals(True)
+        self.history_show_button.setChecked(
+            current.history_toggle.isChecked() if current is not None else True)
+        self.history_show_button.setEnabled(not self._editor_maximized)
+        self.history_show_button.blockSignals(False)
+        self.editor_maximize_btn.blockSignals(True)
+        self.editor_maximize_btn.setChecked(self._editor_maximized)
+        self.editor_maximize_btn.blockSignals(False)
+
+    def _set_splitter_panel_visible(self, panel, index, visible, width_attr, default_width):
+        """Ocultar o reponer un panel del divisor guardando su ancho."""
+        if panel.isHidden() == (not visible):
+            self._sync_panel_toggles()
+            return
+        if visible:
+            panel.show()
+            width = max(120, int(getattr(self, width_attr) or default_width))
+            sizes = self.workspace_splitter.sizes()
+            sizes[index] = width
+            sizes[2] = max(1, sizes[2] - width)
+            self.workspace_splitter.setSizes(sizes)
+        else:
+            sizes = self.workspace_splitter.sizes()
+            if len(sizes) > index and sizes[index] > 0:
+                setattr(self, width_attr, sizes[index])
+            panel.hide()
+        self._sync_panel_toggles()
+
+    def set_projects_visible(self, visible):
+        """Mostrar / ocultar el panel de proyectos (S1)."""
+        self._set_splitter_panel_visible(
+            self._projects_panel, 0, bool(visible),
+            "_projects_width", PROJECTS_BASE_WIDTH)
+
+    def set_database_visible(self, visible):
+        """Mostrar / ocultar el panel de base de datos (S2)."""
+        self._set_splitter_panel_visible(
+            self._database_panel, 1, bool(visible),
+            "_database_width", 220)
+
+    def set_editor_maximized(self, maximized):
+        """Maximizar el editor: oculta S1, S2 y S9; restaura al salir."""
+        maximized = bool(maximized)
+        if maximized == self._editor_maximized:
+            self._sync_panel_toggles()
+            return
+        self._editor_maximized = maximized
+        current = self.active_tab()
+        history_checked = current.history_toggle.isChecked() if current is not None else True
+        if maximized:
+            self._maximized_memory = {
+                "projects": not self._projects_panel.isHidden(),
+                "database": not self._database_panel.isHidden(),
+                "history": history_checked,
+            }
+            self.set_projects_visible(False)
+            self.set_database_visible(False)
+            if current is not None:
+                if history_checked:
+                    current.history_toggle.setChecked(False)
+                else:
+                    current.set_history_visible(False)
+        else:
+            memory = self._maximized_memory or {}
+            if memory.get("projects", True):
+                self.set_projects_visible(True)
+            if memory.get("database", True):
+                self.set_database_visible(True)
+            current = self.active_tab()
+            if current is not None and memory.get("history", True) != current.history_toggle.isChecked():
+                current.history_toggle.setChecked(memory.get("history", True))
+        self._maximized_memory = {} if not maximized else self._maximized_memory
+        self._sync_panel_toggles()
+
+    def set_projects_wide(self, wide):
+        """Expandir 30% la sección de proyectos o volver a su ancho original."""
+        sizes = self.workspace_splitter.sizes()
+        if len(sizes) < 3:
+            return
+        target = round(PROJECTS_BASE_WIDTH * PROJECTS_WIDE_FACTOR) if wide else PROJECTS_BASE_WIDTH
+        delta = target - sizes[0]
+        sizes[0] = target
+        sizes[2] = max(1, sizes[2] - delta)
+        self.workspace_splitter.setSizes(sizes)
+
+    def create_audit_tab(self):
+        """Create audit log tab"""
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        
+        layout.addWidget(QLabel("📋 AUDIT LOG"))
+        
+        self.audit_table = QTableWidget()
+        self.audit_table.setColumnCount(8)
+        self.audit_table.setHorizontalHeaderLabels(["Timestamp", "User", "Server", "Database", "Query", "Status", "Duration (ms)", "Rows"])
+        layout.addWidget(self.audit_table)
+        
+        return container
+    
+    def create_settings_tab(self):
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.addWidget(QLabel("⚙️ CONFIGURACIÓN"))
+        saved = self.config.get("settings.query", {})
+        try:
+            self._saved_query_settings = validate_settings(saved)
+        except ValueError as error:
+            self._saved_query_settings = dict(QUERY_DEFAULTS)
+            QTimer.singleShot(0, lambda message=str(error): self.log_message(
+                f"❌ {message} Se usan limites protectores; revisa Configuracion."))
+        for tab in self.session_tabs_list():
+            tab.update_query_policy_label()
+        layout.addWidget(QLabel("Resultados y proteccion del equipo"))
+        perf_layout = QVBoxLayout()
+        self.limit_rows_check = QCheckBox("Limitar registros (desmarcado = sin limite de filas)")
+        self.limit_disk_check = QCheckBox("Limitar espacio de captura en disco")
+        self.ram_limit_check = QCheckBox("Limitar RAM del sistema (%)")
+        for control, key in ((self.limit_rows_check, "limit_rows"),
+                             (self.limit_disk_check, "limit_disk"),
+                             (self.ram_limit_check, "ram_enabled")):
+            control.setChecked(self._saved_query_settings[key])
+            perf_layout.addWidget(control)
+        timeout_layout = QHBoxLayout()
+        timeout_layout.addWidget(QLabel("Query Timeout (segundos):"))
+        self.timeout_spin = QSpinBox()
+        self.timeout_spin.setRange(1, 3600)
+        self.timeout_spin.setValue(self._saved_query_settings["timeout"])
+        timeout_layout.addWidget(self.timeout_spin)
+        perf_layout.addLayout(timeout_layout)
+        for name, attribute, minimum, maximum, key in (
+            ("Captura: limite MiB", "disk_size_spin", 16, 1_048_576, "disk_mib"),
+            ("Limite de registros por resultado", "disk_rows_spin", 1, 2_000_000_000, "rows"),
+            ("RAM sistema: umbral %", "ram_percent_spin", 10, 95, "ram_percent"),
+            ("Captura: timeout segundos", "disk_timeout_spin", 30, 86400, "disk_timeout"),
+        ):
+            line = QHBoxLayout()
+            line.addWidget(QLabel(name))
+            control = QSpinBox()
+            control.setRange(minimum, maximum)
+            control.setValue(self._saved_query_settings[key])
+            setattr(self, attribute, control)
+            line.addWidget(control)
+            perf_layout.addLayout(line)
+        layout.addLayout(perf_layout)
+        for check, spin in ((self.limit_rows_check, self.disk_rows_spin),
+                            (self.limit_disk_check, self.disk_size_spin),
+                            (self.ram_limit_check, self.ram_percent_spin)):
+            spin.setEnabled(check.isChecked())
+            check.toggled.connect(spin.setEnabled)
+        note = QLabel(
+            "Sin limite / mas de 1.000 filas / control RAM: Run usa disco desde el inicio "
+            "para SELECT independientes, con paginas configurables (500 filas por defecto).\n"
+            "RAM = uso activo + cableado + comprimido del sistema en macOS. "
+            "90% deja poco margen; recomendado 80%.\n"
+            "Si el umbral persiste aun usando disco, se cancela. Siempre quedan activos "
+            "el vigilante del proceso, la reserva de disco y los limites de cada pagina.\n"
+            f"Las capturas automaticas permanecen en {CAPTURES_DIRECTORY}, sin cifrar. "
+            "No se eliminan al limpiar resultados.\n"
+            "Los ajustes se aplican a nuevas ejecuciones despues de Guardar. "
+            "Auditoria y protecciones internas permanecen activas; resultados sin cache.")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.clean_captures_btn = QPushButton("Limpiar archivos de captures...")
+        self.clean_captures_btn.clicked.connect(self.clean_capture_files)
+        layout.addWidget(self.clean_captures_btn)
+        self.settings_status = QLabel("")
+        self.settings_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        layout.addWidget(self.settings_status)
+        layout.addStretch()
+        save_btn = QPushButton("💾 Guardar Configuración")
+        save_btn.clicked.connect(self.save_settings)
+        save_btn.setStyleSheet("QPushButton { background-color: #4CAF50; color: white; padding: 10px; border-radius: 4px; font-weight: bold; }")
+        layout.addWidget(save_btn)
+        
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(container)
+        return scroll
+
+    def save_settings(self):
+        values = validate_settings({
+            "limit_rows": self.limit_rows_check.isChecked(),
+            "rows": self.disk_rows_spin.value(),
+            "limit_disk": self.limit_disk_check.isChecked(),
+            "disk_mib": self.disk_size_spin.value(),
+            "ram_enabled": self.ram_limit_check.isChecked(),
+            "ram_percent": self.ram_percent_spin.value(),
+            "timeout": self.timeout_spin.value(),
+            "disk_timeout": self.disk_timeout_spin.value(),
+        })
+        if not self.config.save_query_settings(values):
+            self.settings_status.setText("Error al guardar; se conservan los ajustes anteriores.")
+            self.log_message("❌ No se pudo guardar la configuracion.")
+            return
+        self._saved_query_settings = values
+        for tab in self.session_tabs_list():
+            tab.update_query_policy_label()
+        self.settings_status.setText("Configuracion guardada. Se aplica a nuevas ejecuciones.")
+        self.log_message("✅ Configuracion guardada.")
+    
+    def show_connection_dialog(self):
+        """Mostrar diálogo de conexión"""
+        dialog = ServerConnectionDialog(self.config, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.current_connection = dialog.result_data
+            self.update_connection_info()
+            self.database_tree.load_database_objects(self.current_connection)
+            self.log_message(f"✅ Conectado a {self.current_connection['alias']} ({self.current_connection['database']})")
+    
+    def update_connection_info(self):
+        """Actualizar label de conexión"""
+        if self.current_connection:
+            info = f"✅ {self.current_connection['alias']} | {self.current_connection['database']} ({self.current_connection['env']})"
+            # Color según ambiente
+            if self.current_connection['env'] == 'PROD':
+                color = "#ffcdd2"  # Rojo claro
+                text_color = "#c62828"  # Rojo oscuro
+            elif self.current_connection['env'] == 'CERT':
+                color = "#fff9c4"  # Amarillo
+                text_color = "#f57f17"  # Naranja
+            else:
+                color = "#c8e6c9"  # Verde claro
+                text_color = "#2e7d32"  # Verde oscuro
+            
+            self.connection_info_label.setText(info)
+            self.connection_info_label.setStyleSheet(f"QLabel {{ background: {color}; color: {text_color}; padding: 8px; border: 2px solid {text_color}; border-radius: 4px; font-weight: bold; }}")
+            self._refresh_window_title()
+            # Actualizar status bar
+            self.statusBar().showMessage(f"✅ Conectado: {self.current_connection['alias']} | {self.current_connection['database']}")
+        else:
+            self.connection_info_label.setText("🔴 Desconectado")
+            self.connection_info_label.setStyleSheet("QLabel { background: #ffebee; color: #b71c1c; padding: 8px; border: 2px solid #b71c1c; border-radius: 4px; font-weight: bold; }")
+            self.statusBar().showMessage("🔴 Desconectado")
+
+    def connection_detail_rows(self):
+        connection = self.current_connection or {}
+        fields = [
+            ("Alias", "alias"),
+            ("Servidor", "host"),
+            ("Base de datos", "database"),
+            ("Ambiente", "env"),
+            ("Subscription", "subscription"),
+            ("Resource group", "resource_group"),
+            ("Autenticación", "auth_method"),
+            ("Usuario SQL", "sql_user"),
+            # Nota: sql_password jamás se incluye (solo memoria, no se muestra).
+        ]
+        return [(label, str(connection.get(key))) for label, key in fields if connection.get(key)]
+
+    def show_connection_details(self):
+        if not self.current_connection:
+            QMessageBox.information(self, "Datos de conexión", "Sin conexión activa.")
+            return
+        rows = self.connection_detail_rows()
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Datos de conexión")
+        dialog.setMinimumWidth(520)
+        layout = QVBoxLayout(dialog)
+        clipboard = QApplication.clipboard()
+        for label_text, value in rows:
+            row = QHBoxLayout()
+            label = QLabel(f"{label_text}:")
+            label.setMinimumWidth(110)
+            field = QLineEdit(value)
+            field.setReadOnly(True)
+            field.setObjectName(f"connection_field_{label_text}")
+            copy_button = QPushButton("Copiar")
+            copy_button.clicked.connect(lambda _=False, text=value: clipboard.setText(text))
+            row.addWidget(label)
+            row.addWidget(field, 1)
+            row.addWidget(copy_button)
+            layout.addLayout(row)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        copy_all = QPushButton("Copiar todo")
+        all_text = "\n".join(f"{label}: {value}" for label, value in rows)
+        copy_all.clicked.connect(lambda: clipboard.setText(all_text))
+        close_button = QPushButton("Cerrar")
+        close_button.clicked.connect(dialog.close)
+        buttons.addWidget(copy_all)
+        buttons.addWidget(close_button)
+        layout.addLayout(buttons)
+        self.connection_details_dialog = dialog
+        dialog.show()
+
+    def show_project_context_menu(self, position):
+        """Menú contextual del árbol de proyectos (clic derecho)."""
+        item = self.projects_tree.itemAt(position)
+        menu = QMenu(self)
+        if item is None:
+            menu.addAction("➕ Nueva carpeta", self.create_new_project)
+            menu.addAction("↕ Expandir todo", self.projects_tree.expandAll)
+            menu.addAction("↕ Contraer todo", self.projects_tree.collapseAll)
+            menu.addSeparator()
+            menu.addAction("🔃 Actualizar", self.projects_tree.load_projects)
+        else:
+            data = item.data(0, Qt.ItemDataRole.UserRole) or (None, None)
+            if data[0] == "project":
+                menu.addSection("Carpeta")
+                menu.addAction("📄 Nuevo archivo SQL",
+                               lambda: self.create_new_sql_file(item))
+                menu.addAction("✏️ Renombrar carpeta",
+                               lambda: self.rename_project_item(item))
+                menu.addAction("🔍 Mostrar en Finder",
+                               lambda: self.open_in_finder(item))
+                menu.addSeparator()
+                menu.addAction("🗑️ Eliminar carpeta",
+                               lambda: self.delete_project_item(item))
+            elif data[0] == "file":
+                menu.addSection("Archivo")
+                menu.addAction("📂 Abrir",
+                               lambda: self.on_project_item_selected(item, 0))
+                menu.addAction("✏️ Renombrar archivo",
+                               lambda: self.rename_project_item(item))
+                menu.addAction("🔍 Mostrar en Finder",
+                               lambda: self.open_in_finder(item))
+                menu.addSeparator()
+                menu.addAction("🗑️ Eliminar archivo",
+                               lambda: self.delete_project_item(item))
+            else:
+                return
+        menu.exec(self.projects_tree.viewport().mapToGlobal(position))
+
+    def on_project_item_selected(self, item, column):
+        """Al hacer doble click en archivo SQL: abrirlo en una pestaña."""
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if data and data[0] == "file":
+            try:
+                self.open_file_in_tab(data[1])
+            except Exception as e:
+                self.log_message(f"❌ Error al abrir archivo: {str(e)}")
+
+    def create_new_project(self):
+        """Crear nueva carpeta de proyecto (diálogo con padre real)."""
+        name, ok = QInputDialog.getText(self, "Nueva Carpeta", "Nombre del proyecto:")
+        if not ok:
+            return
+        try:
+            path, created = self.projects_tree.create_project(name)
+        except (ValueError, OSError) as error:
+            self.log_message(f"❌ No se pudo crear la carpeta: {error}")
+            return
+        if created:
+            self.log_message(f"📁 Carpeta creada: {self.project_display_path(path)}")
+        else:
+            self.log_message(f"📁 La carpeta ya existía: {self.project_display_path(path)}")
+
+    def create_new_sql_file(self, item=None):
+        """Crear nuevo archivo SQL en el proyecto dado o seleccionado."""
+        if isinstance(item, bool):
+            # Conectado directo a clicked(bool): el flag no es un item.
+            item = None
+        selected = self.projects_tree.selectedItems()
+        target = item if item is not None else (selected[0] if selected else None)
+        if target is None:
+            self.log_message("❌ Selecciona un proyecto primero")
+            return
+        project_item = self.projects_tree.project_item_of(target)
+        data = project_item.data(0, Qt.ItemDataRole.UserRole) if project_item else None
+        if not data or data[0] != "project":
+            self.log_message("❌ Selecciona un proyecto (carpeta)")
+            return
+        filename, ok = QInputDialog.getText(self, "Nuevo archivo SQL",
+                                            "Nombre del archivo (.sql):")
+        if not ok:
+            return
+        try:
+            path, created = self.projects_tree.create_sql_file(project_item, filename)
+        except (ValueError, OSError) as error:
+            self.log_message(f"❌ No se pudo crear el archivo: {error}")
+            return
+        self.open_file_in_tab(path)
+        if created:
+            self.log_message(f"✅ Archivo SQL creado: {self.project_display_path(path)}")
+        else:
+            self.log_message(f"📄 El archivo ya existía (no se sobrescribió): "
+                             f"{self.project_display_path(path)}")
+
+    def open_in_finder(self, item):
+        """Revelar el archivo o carpeta del proyecto en Finder."""
+        data = item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
+        if not isinstance(data, (tuple, list)) or len(data) != 2:
+            self.log_message("❌ Selecciona un archivo o carpeta para mostrar en Finder.")
+            return
+        kind, path = data
+        if kind not in ("file", "project") or not path:
+            self.log_message("❌ Selecciona un archivo o carpeta para mostrar en Finder.")
+            return
+        shown = self.project_display_path(path)
+        if kind == "project":
+            if os.path.isdir(path) and QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
+                self.log_message(f"🔍 Carpeta mostrada en Finder: {shown}")
+            else:
+                self.log_message(f"❌ No se pudo mostrar en Finder: {shown}")
+            return
+        if reveal_in_file_manager(path):
+            self.log_message(f"🔍 Mostrado en Finder: {shown}")
+        else:
+            self.log_message(f"❌ No se pudo mostrar en Finder: {shown}")
+
+    def delete_project_item(self, item):
+        """Eliminar carpeta o archivo con confirmación."""
+        data = item.data(0, Qt.ItemDataRole.UserRole) or (None, None)
+        kind, path = data
+        label = "la carpeta y todo su contenido" if kind == "project" else "el archivo"
+        shown = self.project_display_path(path)
+        answer = QMessageBox.question(
+            self, "Eliminar",
+            f"¿Eliminar {label}?\n{shown}\nEsta acción no se puede deshacer.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        affected = [tab for tab in self.session_tabs_list()
+                    if tab.current_file and (tab.current_file == path
+                                             or tab.current_file.startswith(path + os.sep))]
+        for tab in affected:
+            if tab.is_busy():
+                self.log_message("❌ Hay una operación en curso sobre lo que quieres eliminar.")
+                return
+        try:
+            _, deleted_path = self.projects_tree.delete_item(item)
+        except (ValueError, OSError) as error:
+            self.log_message(f"❌ No se pudo eliminar: {error}")
+            return
+        for index in range(self.session_tabs.count() - 1, -1, -1):
+            widget = self.session_tabs.widget(index)
+            if (isinstance(widget, QuerySessionTab) and widget.current_file
+                    and (widget.current_file == deleted_path
+                         or widget.current_file.startswith(deleted_path + os.sep))):
+                self.session_tabs.removeTab(index)
+                widget.deleteLater()
+        if not self.session_tabs_list():
+            self._new_session_tab()
+        self._refresh_window_title()
+        self.log_message(f"🗑️ Eliminado: {self.project_display_path(deleted_path)}")
+
+    def project_display_path(self, path):
+        """Ruta corta del archivo: relativa a proyectos, sin el home."""
+        projects_dir = getattr(self.projects_tree, "projects_dir", "")
+        return project_display_path(path, projects_dir)
+
+    def rename_project_item(self, item=None):
+        """Renombrar archivo o carpeta del árbol con validación."""
+        selected = self.projects_tree.selectedItems()
+        target = item if item is not None else (selected[0] if selected else None)
+        if target is None:
+            self.log_message("❌ Selecciona un archivo o carpeta para renombrar")
+            return
+        data = target.data(0, Qt.ItemDataRole.UserRole) or (None, None)
+        if not data or data[0] not in ("file", "project"):
+            self.log_message("❌ Selecciona un archivo o carpeta para renombrar")
+            return
+        current = target.text(0)
+        current = current[2:] if current[:2] in ("📄 ", "📁 ") else current
+        name, ok = QInputDialog.getText(self, "Renombrar",
+                                        "Nuevo nombre:", text=current)
+        if not ok:
+            return
+        try:
+            kind, old_path, new_path = self.projects_tree.rename_item(target, name)
+        except (ValueError, OSError) as error:
+            self.log_message(f"❌ No se pudo renombrar: {error}")
+            return
+        self._sync_open_path_after_rename(old_path, new_path)
+        self.log_message(f"✏️ Renombrado ({kind}): "
+                         f"{self.project_display_path(old_path)} → "
+                         f"{self.project_display_path(new_path)}")
+
+    def _sync_open_path_after_rename(self, old_path, new_path):
+        """Actualiza las pestañas abiertas y pendientes si vivían en la ruta renombrada."""
+        for tab in self.session_tabs_list():
+            if tab.current_file:
+                if tab.current_file == old_path:
+                    tab.current_file = new_path
+                elif tab.current_file.startswith(old_path + os.sep):
+                    tab.current_file = new_path + tab.current_file[len(old_path):]
+                else:
+                    continue
+                tab.tab_name = Path(tab.current_file).name
+                tab._refresh_title()
+                fixed = []
+                for pending in tab._dirty_files:
+                    if pending == old_path:
+                        fixed.append(new_path)
+                    elif pending.startswith(old_path + os.sep):
+                        fixed.append(new_path + pending[len(old_path):])
+                    else:
+                        fixed.append(pending)
+                tab._dirty_files = fixed
+
+    def clean_capture_files(self):
+        if any(tab.is_busy() for tab in self.session_tabs_list()):
+            message = "Espera a que terminen las operaciones antes de limpiar capturas."
+            self.settings_status.setText(message)
+            self.log_message(message)
+            return
+        answer = QMessageBox.question(
+            self, "Eliminar capturas guardadas",
+            f"Se eliminaran permanentemente los archivos .cloudsql de:\n{CAPTURES_DIRECTORY}\n\n"
+            "Tambien desapareceran sus ejecuciones del historial. Los archivos SQL y las "
+            "capturas guardadas fuera de esta carpeta no se eliminan. Esta accion no se puede deshacer.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.clean_captures_btn.setEnabled(False)
+        self.settings_status.setText("Limpiando capturas...")
+
+        def cleaned(result):
+            for tab in self.session_tabs_list():
+                if tab._disk_path and not Path(tab._disk_path).exists():
+                    tab.clear_results()
+                tab._history_generation += 1
+                tab.execution_list.clear()
+                tab.show_history_metadata(None)
+                QTimer.singleShot(0, tab.refresh_capture_history)
+            message = f"Capturas eliminadas: {result['removed']}."
+            if result["errors"]:
+                message = "Limpieza parcial. " + message + " Errores: " + "; ".join(result["errors"])
+            self.settings_status.setText(message)
+            self.log_message(message)
+
+        self.start_document_worker("cleanup_process", "capture_history.py",
+                                   {"operation": "clean", "folder": str(CAPTURES_DIRECTORY)},
+                                   cleaned, 60000)
+
+    def closeEvent(self, event):
+        busy = [tab for tab in self.session_tabs_list() if tab.is_busy()]
+        if busy:
+            tab = busy[0]
+            self.session_tabs.setCurrentWidget(tab)
+            if tab.query_process is not None:
+                tab._close_after_query = True
+                tab.cancel_query()
+            else:
+                for attribute in ("page_process", "editor_process", "history_process"):
+                    process = getattr(tab, attribute)
+                    if process is not None:
+                        tab._close_after_document = True
+                        process.kill()
+                        break
+                else:
+                    tab.log_message("Espera a que termine la operación antes de cerrar.")
+            event.ignore()
+            return
+        if self.database_tree.process is not None:
+            self.database_tree.cancel_loading()
+            event.ignore()
+            QTimer.singleShot(50, self.close)
+            return
+        super().closeEvent(event)
+
     def update_status(self):
         """Update status bar"""
         if self.current_connection:
