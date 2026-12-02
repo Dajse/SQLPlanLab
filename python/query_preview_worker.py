@@ -72,6 +72,86 @@ def split_go_batches(sql):
     return batches
 
 
+def split_batch_statements(batch, base_line):
+    """Dividir un bloque en sentencias con sus líneas (1-based absolutas).
+
+    Devuelve [] si no se puede mapear con seguridad.
+    """
+    import sqlparse
+
+    if batch.count(";") > 5000:
+        return []
+    try:
+        parts = [part for part in sqlparse.split(batch) if part.strip()]
+    except Exception:
+        return []
+    located = []
+    cursor = 0
+    for part in parts:
+        at = batch.find(part, cursor)
+        if at < 0:
+            return []
+        cursor = at + len(part)
+        start_line = base_line + batch[:at].count("\n")
+        end_line = start_line + part.rstrip().count("\n")
+        located.append((start_line, end_line, part.strip()))
+    return located
+
+
+def _looks_like_query(statement):
+    """Sentencias que normalmente devuelven un conjunto (SELECT/WITH/EXEC)."""
+    text = statement.lstrip()
+    while text.startswith("--"):
+        text = text.split("\n", 1)[1] if "\n" in text else ""
+        text = text.lstrip()
+    while text.startswith("/*"):
+        end = text.find("*/")
+        if end < 0:
+            break
+        text = text[end + 2:].lstrip()
+    first = re.match(r"\(?\s*([A-Za-z]+)", text)
+    return bool(first and first.group(1).upper() in ("SELECT", "WITH", "EXEC", "EXECUTE"))
+
+
+def tag_block_result_sets(result_sets, number, total, batch, base_start):
+    """Marcar cada conjunto con su origen para mostrarlo en S7.
+
+    Si cada conjunto corresponde a una sentencia que devuelve filas
+    (mismo conteo y orden), se etiqueta por sentencia con sus líneas
+    exactas; si no, se conserva el bloque GO completo. Nunca altera
+    la ejecución: solo anota los diccionarios ya producidos.
+    """
+    tagged = list(result_sets or [])
+    if not tagged:
+        return result_sets
+    statements = split_batch_statements(batch, base_start)
+    queries = [item for item in statements if _looks_like_query(item[2])]
+    if len(queries) == len(tagged):
+        for pos, (preview, (start, end, text)) in enumerate(zip(tagged, queries), 1):
+            preview.setdefault("block", {
+                "number": number, "of": total,
+                "lines": [start, end],
+                "label": f"Bloque {number} (líneas {start}-{end})",
+                "snippet": " ".join(text.split())[:200],
+                "pos": pos, "of_block": len(tagged),
+            })
+        return result_sets
+    body = batch.strip()
+    if not body:
+        return result_sets
+    end = base_start + body.count("\n")
+    snippet = " ".join(body.split())[:200]
+    for pos, preview in enumerate(tagged, 1):
+        preview.setdefault("block", {
+            "number": number, "of": total,
+            "lines": [base_start, end],
+            "label": f"Bloque {number} (líneas {base_start}-{end})",
+            "snippet": snippet,
+            "pos": pos, "of_block": len(tagged),
+        })
+    return result_sets
+
+
 def execute_preview_batches(cursor, query, max_rows, on_progress):
     import pyodbc
     import sql_executor
@@ -136,6 +216,8 @@ def execute_preview_batches(cursor, query, max_rows, on_progress):
             combined["messages"].append(
                 f"Bloque {number} (líneas {start}-{end}): ejecutado; "
                 f"{len(current['result_sets'])} conjuntos, {current['affected_rows']} filas afectadas.")
+        tag_block_result_sets(current["result_sets"], number, len(batches),
+                              batch, start)
         combined["result_sets"].extend(current["result_sets"])
         sql_messages.extend(current["messages"][:max(0, 100 - len(sql_messages))])
         combined["affected_rows"] += current["affected_rows"]
