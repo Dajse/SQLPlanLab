@@ -91,6 +91,10 @@ clicarla muestra el detalle copiable.
   (solo filtra la caché local), combos de orden (`Nombre A-Z`,
   `Esquema · nombre`) y agrupación (`Por tipo`, `Por esquema`).
 - Árbol de objetos (`database_tree`) con aviso `Cargando objetos...`.
+- Al fondo, `📝 Notas ▼`: bloc temporal colapsable, con botón
+  `Limpiar` para vaciarlo. Solo vive en memoria, no se guarda ni contamina el
+  editor; sirve para SQL enormes, tablas y fragmentos con copiar/pegar
+  normal.
 
 ## S3 — Barra del editor
 

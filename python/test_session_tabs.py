@@ -87,6 +87,48 @@ class SessionTabTests(unittest.TestCase):
             self.assertEqual(self.window.current_file, str(source))
             self.assertEqual(self.window.query_editor.toPlainText(), "SELECT 7;")
 
+    def test_double_click_focuses_single_tab(self):
+        with tempfile.TemporaryDirectory() as root:
+            source = Path(root) / "q.sql"
+            source.write_text("SELECT 7;", encoding="utf-8")
+
+            class _Item:
+                def data(self, *_args):
+                    return ("file", str(source))
+
+            item = _Item()
+            initial_count = len(self.window.session_tabs_list())
+            self.window.on_project_item_selected(item, 0)
+            first = self.window.active_tab()
+            self.window.on_project_item_selected(item, 0)
+            second = self.window.active_tab()
+            self.assertIs(first, second)
+            self.assertEqual(len(self.window.session_tabs_list()), initial_count)
+            self.assertEqual(second.query_editor.toPlainText(), "SELECT 7;")
+
+    def test_menu_open_always_opens_new_tab(self):
+        with tempfile.TemporaryDirectory() as root:
+            source = Path(root) / "q.sql"
+            source.write_text("SELECT 7;", encoding="utf-8")
+
+            class _Item:
+                def data(self, *_args):
+                    return ("file", str(source))
+
+            item = _Item()
+            initial_count = len(self.window.session_tabs_list())
+            self.window.open_project_file_new_tab(item)
+            first = self.window.active_tab()
+            self.assertEqual(first.query_editor.toPlainText(), "SELECT 7;")
+            self.assertEqual(len(self.window.session_tabs_list()), initial_count + 1)
+            self.window.open_project_file_new_tab(item)
+            second = self.window.active_tab()
+            self.assertIsNot(first, second)
+            self.assertEqual(len(self.window.session_tabs_list()), initial_count + 2)
+            self.assertEqual(first.current_file, str(source))
+            self.assertEqual(second.current_file, str(source))
+            self.assertEqual(second.query_editor.toPlainText(), "SELECT 7;")
+
     def test_opening_file_reuses_pristine_tab(self):
         with tempfile.TemporaryDirectory() as root:
             first = Path(root) / "a.sql"
