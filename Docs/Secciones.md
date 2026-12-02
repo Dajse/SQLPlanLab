@@ -22,25 +22,33 @@ entre nosotros. Nombres de código entre comillas simples.
 Barra de estado: conexión actual
 ```
 
-Cada pestaña (`script1`, `script2`, ... para scripts en memoria, o el
-nombre del `.sql` abierto) es una sesión independiente con su propio
-`S3–S9`: editor, resultados, pestaña `SQL`, etapas y panel de
-ejecuciones. Se puede ejecutar en una pestaña mientras se edita en
-otra; cada una tiene su propio proceso de consulta. El `+` crea una
-pestaña nueva, la `×` la cierra (pide confirmación si hay script sin
-guardar y bloquea el cierre con una operación en curso). Doble clic
-en un `.sql` del árbol lo abre en pestaña nueva (o enfoca la suya si
-ya estaba abierto), salvo que la pestaña actual esté intacta (sin
-ejecutar ni modificar): en ese caso se reutiliza y el archivo la
-reemplaza. Si está en ejecución (`▶` en el título) o modificada
-(`●` en el título), se abre pestaña nueva y la actual conserva su
-marca.
+## Sesión — nombre del conjunto S3–S9
 
-El área `Query Editor` es un divisor horizontal de 4 columnas: `S1 | S2 |
-S3–S8 | S9`. `S3–S8` es a su vez un divisor vertical (editor arriba,
-resultados abajo) que se redimensiona arrastrando. `S9` se oculta con el
-botón `»` o con el toggle `Mostrar ejecuciones` del menú `Más`; el
-cronómetro de `S3` también lo muestra/oculta al hacer clic.
+Cada pestaña es una **Sesión**: el conjunto `S3–S9` (editor,
+resultados, pestaña `SQL`, etapas y panel de ejecuciones) con vida
+propia. En el código es `QuerySessionTab`; en la conversación la
+llamamos simplemente **sesión** (`la sesión script1`, `la sesión
+002-t2.sql`). Cada sesión tiene su propio SQL, ejecuciones,
+resultados y marcas (`▶` en ejecución, `●` modificado).
+
+- Nombres: `script1`, `script2`, ... para scripts en memoria, o el
+  nombre del `.sql` abierto para sesiones con archivo.
+- Se puede ejecutar en una sesión mientras se edita en otra; cada
+  una tiene su propio proceso de consulta.
+- El `+` crea una sesión nueva, la `×` la cierra (pide confirmación
+  si hay script sin guardar y bloquea el cierre con una operación
+  en curso). Doble clic en un `.sql` del árbol lo abre en sesión
+  nueva (o enfoca la suya si ya estaba abierto), salvo que la
+  sesión actual esté intacta (sin ejecutar ni modificar): en ese
+  caso se reutiliza y el archivo la reemplaza.
+
+El área `Query Editor` es un divisor horizontal de 3 columnas:
+`S1 | S2 | pestañas de Sesión`. Cada sesión divide su contenido en
+editor arriba y resultados abajo (redimensionable arrastrando),
+más su panel `S9` al costado. `S9` se oculta con el botón `»`, con
+el botón `S9` junto a las pestañas o con el toggle `Mostrar
+ejecuciones` del menú `Más`; el cronómetro de `S3` también lo
+muestra/oculta al hacer clic.
 
 ## S0 — Pestañas principales y barra de estado
 
@@ -63,10 +71,21 @@ cronómetro de `S3` también lo muestra/oculta al hacer clic.
   (nueva carpeta/archivo, renombrar, mostrar en Finder, eliminar).
 - Botones `➕ Nueva Carpeta` y `📄 Nuevo Archivo SQL`.
 
-## S2 — Panel BASE DE DATOS
+## S2 — Panel COLECCIONES + BASE DE DATOS
 
-- Botón `⚙️ Cambiar Conexión` y etiqueta de conexión (clicable: abre el
-  detalle copiable; cambia de color según ambiente PROD/CERT/DEV).
+Arriba vive `📚 COLECCIONES DE SESIONES`: cada colección agrupa una
+o más pestañas bajo su propia conexión (DEV, CERT, PROD...). Botón
+`+ Nueva` para crearla (empieza sin conexión) y `⚙️ Conexión` para
+cambiar la de la colección activa. La caja de conexión
+(`✅ alias | base (ENV)`, con el color del ambiente) se mudó junto a
+la pestaña `Query Editor` y siempre refleja la colección activa;
+clicarla muestra el detalle copiable.
+- Cambiar de colección NO detiene ejecuciones: cada una corre con la
+  conexión que tenía al arrancar, y el árbol S2 se recarga solo si
+  cambia la conexión.
+
+- La etiqueta de conexión (clicable: abre el detalle copiable) cambia
+  de color según ambiente PROD/CERT/DEV.
 - Título `📊 BASE DE DATOS` + botón `«` (oculta `S2`; se repone
   con el botón `S2` junto a la pestaña `Query Editor`), filtro `🔍 Filtrar lo ya cargado...`
   (solo filtra la caché local), combos de orden (`Nombre A-Z`,
