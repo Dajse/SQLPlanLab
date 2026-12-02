@@ -43,7 +43,7 @@ from PyQt6.QtCore import (
     Qt, QTimer, pyqtSignal, QThread, QObject, QSize, QUrl,
     QAbstractTableModel, QModelIndex, QProcess
 )
-from PyQt6.QtGui import QFont, QColor, QBrush, QIcon, QPixmap, QTextCursor, QActionGroup, QKeySequence, QShortcut, QDesktopServices
+from PyQt6.QtGui import QFont, QColor, QBrush, QIcon, QPixmap, QTextCursor, QActionGroup, QKeySequence, QShortcut, QDesktopServices, QTextOption
 
 # Suprimir logs INFO de azure-identity y sql_executor
 logging.getLogger('azure.identity').setLevel(logging.WARNING)
@@ -4009,7 +4009,28 @@ class CloudSqlOpsApp(QMainWindow):
             lambda: self.database_tree.set_order(self.db_sort_combo.currentData()))
         self.db_group_combo.currentIndexChanged.connect(
             lambda: self.database_tree.set_group(self.db_group_combo.currentData()))
-        
+
+        # ===== BLOC DE NOTAS TEMPORAL (debajo de S2, colapsable) =====
+        notes_heading = QHBoxLayout()
+        notes_heading.setContentsMargins(0, 0, 0, 0)
+        self.notes_toggle_btn = QPushButton("📝 Notas ▼")
+        self.notes_toggle_btn.setToolTip("Mostrar / ocultar el bloc de notas temporal (no se guarda en disco)")
+        self.notes_toggle_btn.clicked.connect(self.toggle_notes_panel)
+        notes_heading.addWidget(self.notes_toggle_btn, 1)
+        self.notes_clear_btn = QPushButton("Limpiar")
+        self.notes_clear_btn.setToolTip("Vaciar el bloc de notas")
+        self.notes_clear_btn.clicked.connect(self.clear_notes)
+        self.notes_clear_btn.setVisible(False)
+        notes_heading.addWidget(self.notes_clear_btn)
+        middle_layout.addLayout(notes_heading)
+        self.notes_edit = QPlainTextEdit()
+        self.notes_edit.setPlaceholderText(
+            "Bloc temporal (no se guarda): pega SQL enormes, tablas, fragmentos...")
+        self.notes_edit.setFont(QFont("Monaco", 10))
+        self.notes_edit.setWordWrapMode(QTextOption.WrapMode.NoWrap)
+        self.notes_edit.setVisible(False)
+        middle_layout.addWidget(self.notes_edit, 1)
+
         self._projects_panel = left_panel
         self._database_panel = middle_panel
         splitter.addWidget(left_panel)
@@ -4327,18 +4348,22 @@ class CloudSqlOpsApp(QMainWindow):
             title += f" - {self.current_connection['alias']} ({self.current_connection['env']})"
         self.setWindowTitle(title)
 
-    def open_file_in_tab(self, file_path):
+    def open_file_in_tab(self, file_path, force_new=False):
         """Abrir un SQL: enfoca su pestaña, reutiliza la actual si está
-        intacta (sin ejecutar ni modificar) o abre una nueva con marca."""
+        intacta (sin ejecutar ni modificar) o abre una nueva con marca.
+        Con force_new=True (Abrir del menú contextual) siempre abre otra
+        pestaña nueva, aunque el archivo ya esté abierto o la actual esté
+        intacta, para conservar resultados y permitir ejecuciones paralelas."""
         target = str(Path(file_path))
-        for collection in self.collections:
-            for tab in collection.tabs:
-                if tab.current_file and os.path.abspath(tab.current_file) == os.path.abspath(target):
-                    if collection is not self.active_collection:
-                        self._show_collection(collection)
-                    self.session_tabs.setCurrentWidget(tab)
-                    self._select_project_item(target)
-                    return tab
+        if not force_new:
+            for collection in self.collections:
+                for tab in collection.tabs:
+                    if tab.current_file and os.path.abspath(tab.current_file) == os.path.abspath(target):
+                        if collection is not self.active_collection:
+                            self._show_collection(collection)
+                        self.session_tabs.setCurrentWidget(tab)
+                        self._select_project_item(target)
+                        return tab
         try:
             with open(target, 'r', encoding='utf-8') as handle:
                 content = handle.read()
@@ -4348,7 +4373,7 @@ class CloudSqlOpsApp(QMainWindow):
                 tab.log_message(f"❌ No se pudo abrir el archivo: {error}")
             return None
         current = self.active_tab()
-        if current is not None and current.is_reusable():
+        if not force_new and current is not None and current.is_reusable():
             current.load_file_into_tab(target)
             self._select_project_item(target)
             return current
@@ -4488,6 +4513,19 @@ class CloudSqlOpsApp(QMainWindow):
         self._set_splitter_panel_visible(
             self._projects_panel, 0, bool(visible),
             "_projects_width", PROJECTS_BASE_WIDTH)
+
+    def toggle_notes_panel(self):
+        """Desplegar o colapsar el bloc de notas temporal bajo S2."""
+        visible = not self.notes_edit.isVisible()
+        self.notes_edit.setVisible(visible)
+        self.notes_clear_btn.setVisible(visible)
+        self.notes_toggle_btn.setText("📝 Notas ▲" if visible else "📝 Notas ▼")
+        if visible:
+            self.notes_edit.setFocus()
+
+    def clear_notes(self):
+        """Vaciar el bloc de notas (solo memoria, nada que guardar)."""
+        self.notes_edit.clear()
 
     def set_database_visible(self, visible):
         """Mostrar / ocultar el panel de base de datos (S2)."""
@@ -4817,7 +4855,7 @@ class CloudSqlOpsApp(QMainWindow):
             elif data[0] == "file":
                 menu.addSection("Archivo")
                 menu.addAction("📂 Abrir",
-                               lambda: self.on_project_item_selected(item, 0))
+                               lambda: self.open_project_file_new_tab(item))
                 menu.addAction("✏️ Renombrar archivo",
                                lambda: self.rename_project_item(item))
                 menu.addAction("🔍 Mostrar en Finder",
@@ -4830,13 +4868,25 @@ class CloudSqlOpsApp(QMainWindow):
         menu.exec(self.projects_tree.viewport().mapToGlobal(position))
 
     def on_project_item_selected(self, item, column):
-        """Al hacer doble click en archivo SQL: abrirlo en una pestaña."""
+        """Al hacer doble click en archivo SQL: enfoca su pestaña si ya
+        está abierto (sin duplicar pestañas)."""
         data = item.data(0, Qt.ItemDataRole.UserRole)
         if data and data[0] == "file":
             try:
                 self.open_file_in_tab(data[1])
             except Exception as e:
                 self.log_message(f"❌ Error al abrir archivo: {str(e)}")
+
+    def open_project_file_new_tab(self, item):
+        """Abrir del menú contextual (clic derecho): siempre en pestaña nueva."""
+        data = item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
+        if not data or data[0] != "file":
+            return None
+        try:
+            return self.open_file_in_tab(data[1], force_new=True)
+        except Exception as e:
+            self.log_message(f"❌ Error al abrir archivo: {str(e)}")
+            return None
 
     def create_new_project(self):
         """Crear nueva carpeta de proyecto (diálogo con padre real)."""
