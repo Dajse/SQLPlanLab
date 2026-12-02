@@ -379,5 +379,44 @@ class ExecutionSummaryTests(AppMessagesPanelTests):
         self.assertIn("Duración: —", lines)
 
 
+class FooterNoticeTests(AppMessagesPanelTests):
+    def _context(self):
+        return {"operation": "preview", "alias": "SRV1", "host": "srv1.db.net",
+                "database": "ventas", "env": "DEV", "auth_method": "sql",
+                "sql_user": "reporte"}
+
+    def test_footer_orders_status_server_account_and_detail(self):
+        tab = self.window.active_tab()
+        tab._last_duration = 3.547
+        tab.set_results_footer("success", "Resultado 1: 9 filas visibles | Total: 9.", self._context())
+        text = tab.results_notice.text()
+        lines = text.splitlines()
+        self.assertEqual(len(lines), 2)
+        head, detail = lines
+        self.assertIn("✅", head)
+        self.assertIn("SRV1", head)
+        self.assertIn("ventas", head)
+        self.assertIn("reporte", head)
+        self.assertIn("00:00:03.547", head)
+        self.assertLess(head.index("✅"), head.index("SRV1"))
+        self.assertLess(head.index("SRV1"), head.index("reporte"))
+        self.assertLess(head.index("reporte"), head.index("00:00:03.547"))
+        self.assertIn("Resultado 1: 9 filas visibles | Total: 9.", detail)
+        self.assertEqual(tab.results_notice.toolTip(), text)
+
+    def test_footer_error_keeps_detail_on_second_line(self):
+        tab = self.window.active_tab()
+        tab._last_duration = 0.2
+        tab.set_results_footer("error", "Login failed.", self._context())
+        lines = tab.results_notice.text().splitlines()
+        self.assertIn("❌", lines[0])
+        self.assertIn("Login failed.", lines[1])
+
+    def test_footer_expand_button_exists(self):
+        tab = self.window.active_tab()
+        self.assertTrue(hasattr(tab, "footer_expand_btn"))
+        self.assertEqual(tab.footer_full_text(), tab.results_notice.text())
+
+
 if __name__ == "__main__":
     unittest.main()
