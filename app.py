@@ -1205,11 +1205,22 @@ def add_toolbar_spacer(toolbar):
     toolbar.addWidget(spacer)
 
 
+def dropdown_button_style(selector):
+    """Botones con flecha: cara tintada y aire a la derecha para el indicador."""
+    return (
+        f"{selector} {{ background: #eef3f8; border: 1px solid #c8d0d8; "
+        f"border-radius: 4px; color: #243746; font-weight: bold; padding: 4px 8px; "
+        f"padding-right: 22px; }} "
+        f"{selector}:hover {{ background: #dbe7f3; }} "
+        f"{selector}:pressed {{ background: #c9d9ea; }}")
+
+
 def add_toolbar_menu(toolbar, text, menu):
     button = QToolButton(toolbar)
     button.setText(text)
     button.setMenu(menu)
     button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+    button.setStyleSheet(dropdown_button_style("QToolButton"))
     toolbar.addWidget(button)
     return button
 
@@ -1350,6 +1361,7 @@ class QuerySessionTab(QWidget):
         self.editor_toolbar.addWidget(self.execute_btn)
         self.plan_btn = QPushButton("📋 PLAN")
         self.plan_btn.setToolTip("Plan estimado sin ejecutar (clic) · Plan real con estadísticas (▼)")
+        self.plan_btn.setStyleSheet(dropdown_button_style("QPushButton"))
         self.plan_btn.clicked.connect(lambda: self.execute_plan("estimated"))
         plan_menu = QMenu(self)
         plan_menu.addAction("Plan estimado (sin ejecutar la consulta)",
@@ -1550,6 +1562,7 @@ class QuerySessionTab(QWidget):
         self.copy_button.setToolTip("Copiar la selección (o todo con cabecera si no hay selección)")
         self.copy_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         self.copy_button.clicked.connect(lambda checked=False: self.copy_results("auto"))
+        self.copy_button.setStyleSheet(dropdown_button_style("QToolButton"))
         copy_menu = QMenu(self)
         copy_menu.addAction("Copiar con cabecera",
                             lambda checked=False: self.copy_results("header"))

@@ -133,6 +133,15 @@ class SaveScriptTests(unittest.TestCase):
                 self.window.close_session_tab(index)
             self.assertNotIn(tab, self.window.session_tabs_list())
 
+    def test_dropdown_buttons_have_arrow_room_and_tint(self):
+        download = [button for button in self.window.results_toolbar.findChildren(app_module.QToolButton)
+                    if button.text() == "Download"]
+        self.assertEqual(len(download), 1)
+        for button in (self.window.copy_button, self.window.plan_btn, download[0]):
+            style = button.styleSheet()
+            self.assertIn("padding-right: 22px", style)
+            self.assertIn("#eef3f8", style)
+
     def test_save_and_auto_share_green_group_style(self):
         save_style = self.window.save_btn.styleSheet()
         auto_style = self.window.autosave_toggle.styleSheet()
