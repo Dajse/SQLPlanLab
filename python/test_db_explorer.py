@@ -173,6 +173,36 @@ class DbTreeWidgetTests(unittest.TestCase):
         request_page.assert_not_called()
         self.assertEqual(parent.childCount(), 2)
 
+    def test_finish_page_ignores_protocol_lines(self):
+        """stage/progress del worker no rompen el parseo (regresión Extra data)."""
+        self.tree.load_database_objects(dict(FAKE_CONN))
+        parent = self.tree.topLevelItem(0)
+        request = parent.data(0, Qt.ItemDataRole.UserRole)
+        messages = []
+        self.tree.message.connect(messages.append)
+        output = (b'{"stage": "connected"}\n'
+                  b'{"progress": {"stage": "connected"}}\n'
+                  b'\n'
+                  b'{"items": [[1, "dbo", "PAGOS", "U"]], '
+                  b'"has_more": false, "after": ["", "", 0]}\n')
+        self.tree._finish_page(parent, request, self.tree.generation,
+                               output, b"", [], 0)
+        self.assertEqual(parent.childCount(), 1)
+        self.assertEqual(parent.child(0).text(0), "dbo.PAGOS")
+        self.assertFalse(any("Extra data" in message for message in messages))
+
+    def test_finish_page_without_final_document_reports_retry(self):
+        self.tree.load_database_objects(dict(FAKE_CONN))
+        parent = self.tree.topLevelItem(0)
+        request = parent.data(0, Qt.ItemDataRole.UserRole)
+        messages = []
+        self.tree.message.connect(messages.append)
+        self.tree._finish_page(parent, request, self.tree.generation,
+                               b'{"stage": "connected"}\n', b"", [], 0)
+        self.assertEqual(parent.childCount(), 1)
+        self.assertIn("Reintentar", parent.child(0).text(0))
+        self.assertTrue(any("sin documento final" in message for message in messages))
+
     def test_cache_hit_serves_without_process(self):
         self.tree.load_database_objects(dict(FAKE_CONN))
         parent = self.tree.topLevelItem(0)

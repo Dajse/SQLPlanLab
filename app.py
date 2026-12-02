@@ -1051,6 +1051,29 @@ class DatabaseTreeWidget(QTreeWidget):
         for index in range(self.topLevelItemCount()):
             walk(self.topLevelItem(index))
 
+    @staticmethod
+    def _parse_metadata_output(raw):
+        """Último documento JSON final del worker.
+
+        El worker puede emitir líneas extra de protocolo (stage, progress)
+        antes del resultado; json.loads sobre todo el stdout fallaría con
+        "Extra data". Se toma el último documento que no sea protocolo.
+        """
+        result = None
+        for line in (raw or b"").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                parsed = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(parsed, dict) and "progress" not in parsed and "stage" not in parsed:
+                result = parsed
+        if result is None:
+            raise ValueError("Respuesta de metadata no válida: sin documento final.")
+        return result
+
     def _finish_page(self, item, request, generation, output, errors, failure, code):
         """Resolver una página del worker: caché + render o reintento visible."""
         timed_out, self._timed_out = self._timed_out, False
@@ -1065,7 +1088,7 @@ class DatabaseTreeWidget(QTreeWidget):
                         raise ValueError("La carga superó 30 s; filtra por nombre o reintenta.")
                     raise ValueError(clean_worker_stderr(
                         errors.decode("utf-8", errors="replace")))
-                result = json.loads(bytes(output))
+                result = self._parse_metadata_output(bytes(output))
                 if "error" in result:
                     raise ValueError(result["error"])
                 self._remember_page(request, result)
