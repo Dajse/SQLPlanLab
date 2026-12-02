@@ -3874,10 +3874,10 @@ class CloudSqlOpsApp(QMainWindow):
         self._script_counter = 0
         self._tabs_ready = False
 
-        # Setup UI
+        # Setup UI: arranque directo al editor, sesión desconectada.
+        # La conexión se abre a demanda con el botón ⚙️ Conexión.
         self.setup_ui()
         self.setup_auto_save()
-        self.show_connection_dialog()
     
     def setup_ui(self):
         """Setup the main UI"""

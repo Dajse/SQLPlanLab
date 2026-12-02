@@ -60,6 +60,23 @@ class SessionTabTests(unittest.TestCase):
             time.sleep(0.005)
         self.assertTrue(predicate(), "Qt operation did not finish within test deadline")
 
+    def test_starts_disconnected_without_connection_dialog(self):
+        dialog_patcher = next(
+            patcher for patcher in self.patches
+            if getattr(patcher, "attribute", None) == "show_connection_dialog")
+        dialog_patcher.stop()
+        self.addCleanup(dialog_patcher.start)
+        dialog_class = patch.object(app_module, "ServerConnectionDialog")
+        dialog_mock = dialog_class.start()
+        self.addCleanup(dialog_class.stop)
+        window = app_module.CloudSqlOpsApp()
+        self.addCleanup(window.close)
+        dialog_mock.assert_not_called()
+        self.assertIsNone(window.current_connection)
+        self.assertIn("Desconectado", window.connection_info_label.text())
+        self.assertEqual(len(window.session_tabs_list()), 1)
+        self.assertIsNotNone(window.active_tab())
+
     def test_starts_with_single_script1_tab(self):
         tabs = self.window.session_tabs_list()
         self.assertEqual(len(tabs), 1)
