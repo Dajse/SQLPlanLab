@@ -1685,8 +1685,10 @@ class QuerySessionTab(QWidget):
         self.result_grids.tabBar().hide()
         self.result_tabs.addTab(self.result_grids, "Results")
         self.result_grids.currentChanged.connect(self.activate_result)
+        self.result_grids.tabBar().tabBarDoubleClicked.connect(
+            lambda index: self.show_result_origin() if index >= 0 else None)
         self.results_table, self.results_model = self.create_result_grid([], [])
-        self.result_grids.addTab(self.results_table, "Result 1")
+        self.result_grids.addTab(self.results_table, "R1 (0)")
         results_layout.addWidget(self.result_tabs, 1)
         
         # Results text
@@ -2634,6 +2636,11 @@ class QuerySessionTab(QWidget):
         """)
         bind_shortcut(table, QKeySequence.StandardKey.Copy,
                            lambda: self.copy_results("plain"))
+        table.doubleClicked.connect(lambda *args, table=table: self.show_result_origin(table))
+        table.verticalHeader().sectionDoubleClicked.connect(
+            lambda *args, table=table: self.show_result_origin(table))
+        table.horizontalHeader().sectionDoubleClicked.connect(
+            lambda *args, table=table: self.show_result_origin(table))
         return table, model
 
     @staticmethod
@@ -2649,6 +2656,70 @@ class QuerySessionTab(QWidget):
             return ""
         return f" | Tiempo: {self.format_duration(duration)}"
 
+    @staticmethod
+    def result_block_label(preview):
+        """Etiqueta corta del bloque GO que produjo el resultado, o cadena vacía."""
+        block = (preview or {}).get("block") or {}
+        lines = block.get("lines") or []
+        if not isinstance(block.get("number"), int) or len(lines) != 2:
+            return ""
+        return f"B{block['number']} L{lines[0]}-{lines[1]}"
+
+    def result_grid_title(self, index, preview):
+        """Título mínimo (R + filas); el detalle del bloque vive en el tooltip."""
+        return f"R{index + 1} ({len(preview['rows'])})"
+
+    @staticmethod
+    def result_grid_tooltip(preview):
+        """Detalle para el hover: bloque, líneas, posición y fragmento SQL."""
+        block = (preview or {}).get("block") or {}
+        label = block.get("label")
+        if not isinstance(block.get("number"), int) or not label:
+            return ""
+        tip = label
+        if isinstance(block.get("pos"), int) and isinstance(block.get("of_block"), int):
+            tip += f" · conjunto {block['pos']} de {block['of_block']}"
+        snippet = (block.get("snippet") or "")[:120]
+        if snippet:
+            tip += f"\n{snippet}"
+        lines = block.get("lines") or []
+        if len(lines) == 2:
+            tip += f"\nDoble clic (grilla o pestaña) para ver líneas {lines[0]}-{lines[1]} en SQL"
+        return tip
+
+    def show_result_origin(self, table=None):
+        """Seleccionar en la pestaña SQL el bloque que produjo la grilla actual."""
+        table = table if table is not None else self.results_table
+        try:
+            index = self.result_grids.indexOf(table)
+            if index < 0 or index >= len(self._result_sets):
+                raise IndexError(index)
+            preview = self._result_sets[index]
+            block = preview.get("block") or {}
+            lines = block.get("lines") or []
+            start, end = int(lines[0]), int(lines[1])
+        except (ValueError, IndexError, TypeError, KeyError):
+            self.log_message("Este resultado no trae información de bloque.")
+            return
+        if not self._executed_sql:
+            self.log_message("Sin SQL ejecutado para ubicar el bloque.")
+            return
+        if self.result_grids.currentIndex() != index:
+            self.result_grids.setCurrentIndex(index)
+        document = self.executed_sql_view.document()
+        last = max(0, document.blockCount() - 1)
+        start_block = document.findBlockByNumber(max(0, min(start - 1, last)))
+        end_block = document.findBlockByNumber(max(0, min(end - 1, last)))
+        cursor = self.executed_sql_view.textCursor()
+        cursor.setPosition(start_block.position())
+        cursor.setPosition(end_block.position() + len(end_block.text()),
+                           QTextCursor.MoveMode.KeepAnchor)
+        self.executed_sql_view.setTextCursor(cursor)
+        self.executed_sql_view.ensureCursorVisible()
+        self.executed_sql_view.setFocus()
+        self.result_tabs.setCurrentIndex(4)
+        self.log_message(f"📍 {block.get('label', 'Bloque')} seleccionado en la pestaña SQL.")
+
     def activate_result(self, index):
         if index < 0:
             return
@@ -2661,6 +2732,15 @@ class QuerySessionTab(QWidget):
             total = result.get("total_rows")
             label = str(total) if total is not None else "desconocido (Calcular total...)"
             notice = f"Resultado {index + 1}: {len(result['rows'])} filas visibles | Total: {label}."
+            block_label = self.result_block_label(result)
+            if block_label:
+                block = result.get("block") or {}
+                notice += f" {block.get('label', block_label)}."
+                if (isinstance(block.get("pos"), int)
+                        and isinstance(block.get("of_block"), int)
+                        and block["of_block"] > 1):
+                    notice += f" Conjunto {block['pos']} de {block['of_block']}."
+                notice += " Doble clic en la grilla o su pestaña para verlo en SQL."
             if result["truncated"]:
                 notice += f" RESULTADO RECORTADO: {result['reason']}."
             if result["shortened_cells"]:
@@ -2689,7 +2769,10 @@ class QuerySessionTab(QWidget):
         self._results_stopped = result.get("stopped", "")
         for index, preview in enumerate(self._result_sets):
             table, _ = self.create_result_grid(preview["columns"], preview["rows"])
-            self.result_grids.addTab(table, f"Result {index + 1} ({len(preview['rows'])})")
+            self.result_grids.addTab(table, self.result_grid_title(index, preview))
+            tip = self.result_grid_tooltip(preview)
+            if tip:
+                self.result_grids.setTabToolTip(index, tip)
         if not self._result_sets:
             table, _ = self.create_result_grid([], [])
             self.result_grids.addTab(table, "Sin resultados")
@@ -3156,7 +3239,7 @@ class QuerySessionTab(QWidget):
             self.result_grids.removeTab(0)
             widget.deleteLater()
         self.results_table, self.results_model = self.create_result_grid([], [])
-        self.result_grids.addTab(self.results_table, "Result 1")
+        self.result_grids.addTab(self.results_table, "R1 (0)")
         self.result_grids.blockSignals(False)
         self.result_grids.tabBar().hide()
         self.schedule_result_search()
@@ -4317,11 +4400,18 @@ class CloudSqlOpsApp(QMainWindow):
             control.setChecked(self._saved_query_settings[key])
             perf_layout.addWidget(control)
         timeout_layout = QHBoxLayout()
-        timeout_layout.addWidget(QLabel("Query Timeout (segundos):"))
+        timeout_layout.addWidget(QLabel("Query Timeout:"))
         self.timeout_spin = QSpinBox()
-        self.timeout_spin.setRange(1, 3600)
-        self.timeout_spin.setValue(self._saved_query_settings["timeout"])
+        self.timeout_unit = QComboBox()
+        self.timeout_unit.addItem("Segundos", 1)
+        self.timeout_unit.addItem("Minutos", 60)
+        self.timeout_unit.addItem("Horas", 3600)
+        self.timeout_unit.setToolTip("Unidad del tiempo de espera (máximo 24 horas)")
         timeout_layout.addWidget(self.timeout_spin)
+        timeout_layout.addWidget(self.timeout_unit)
+        self._timeout_factor = 1
+        self._set_timeout_controls(self._saved_query_settings["timeout"])
+        self.timeout_unit.currentIndexChanged.connect(self._convert_timeout_unit)
         perf_layout.addLayout(timeout_layout)
         for name, attribute, minimum, maximum, key in (
             ("Captura: limite MiB", "disk_size_spin", 16, 1_048_576, "disk_mib"),
@@ -4373,6 +4463,46 @@ class CloudSqlOpsApp(QMainWindow):
         scroll.setWidget(container)
         return scroll
 
+    def timeout_seconds(self):
+        """Timeout configurado, siempre en segundos (máximo 24 h)."""
+        factor = self.timeout_unit.currentData() if hasattr(self, "timeout_unit") else 1
+        return int(self.timeout_spin.value() * (factor or 1))
+
+    def _set_timeout_controls(self, seconds):
+        """Mostrar unos segundos guardados en la mejor unidad exacta."""
+        try:
+            seconds = int(seconds)
+        except (TypeError, ValueError):
+            seconds = 30
+        seconds = min(max(seconds, 1), 86400)
+        factor = 1
+        for candidate in (3600, 60):
+            if seconds % candidate == 0:
+                factor = candidate
+                break
+        self._timeout_factor = factor
+        self.timeout_unit.blockSignals(True)
+        self.timeout_spin.blockSignals(True)
+        try:
+            self.timeout_unit.setCurrentIndex(max(0, self.timeout_unit.findData(factor)))
+            self.timeout_spin.setRange(1, 86400 // factor)
+            self.timeout_spin.setValue(max(1, seconds // factor))
+        finally:
+            self.timeout_unit.blockSignals(False)
+            self.timeout_spin.blockSignals(False)
+
+    def _convert_timeout_unit(self):
+        """Al cambiar de unidad, convertir el valor actual sin perder tiempo."""
+        factor = self.timeout_unit.currentData() or 1
+        seconds = min(max(int(self.timeout_spin.value() * self._timeout_factor), 1), 86400)
+        self._timeout_factor = factor
+        self.timeout_spin.blockSignals(True)
+        try:
+            self.timeout_spin.setRange(1, 86400 // factor)
+            self.timeout_spin.setValue(min(max(round(seconds / factor), 1), 86400 // factor))
+        finally:
+            self.timeout_spin.blockSignals(False)
+
     def save_settings(self):
         values = validate_settings({
             "limit_rows": self.limit_rows_check.isChecked(),
@@ -4381,7 +4511,7 @@ class CloudSqlOpsApp(QMainWindow):
             "disk_mib": self.disk_size_spin.value(),
             "ram_enabled": self.ram_limit_check.isChecked(),
             "ram_percent": self.ram_percent_spin.value(),
-            "timeout": self.timeout_spin.value(),
+            "timeout": self.timeout_seconds(),
             "disk_timeout": self.disk_timeout_spin.value(),
         })
         if not self.config.save_query_settings(values):

@@ -402,6 +402,26 @@ class QueryUITests(unittest.TestCase):
             finally:
                 self.window.projects_tree = old_tree
 
+    def test_timeout_unit_converts_and_caps_at_24h(self):
+        self.window._set_timeout_controls(90)
+        self.assertEqual(self.window.timeout_unit.currentText(), "Segundos")
+        self.assertEqual(self.window.timeout_spin.value(), 90)
+        self.window._set_timeout_controls(5400)
+        self.assertEqual(self.window.timeout_unit.currentText(), "Minutos")
+        self.assertEqual(self.window.timeout_spin.value(), 90)
+        self.window._set_timeout_controls(86400)
+        self.assertEqual(self.window.timeout_unit.currentText(), "Horas")
+        self.assertEqual(self.window.timeout_spin.value(), 24)
+        self.window.timeout_unit.setCurrentIndex(0)
+        self.assertEqual(self.window.timeout_seconds(), 86400)
+        self.window.timeout_unit.setCurrentIndex(2)
+        self.window.timeout_spin.setValue(99)
+        self.assertEqual(self.window.timeout_spin.value(), 24)
+        self.window.timeout_spin.setValue(2)
+        self.window.save_settings()
+        saved = self.window.config.save_query_settings.call_args[0][0]
+        self.assertEqual(saved["timeout"], 7200)
+
     def test_settings_restore_after_new_window(self):
         from config_manager import ConfigManager
         with tempfile.TemporaryDirectory() as folder:

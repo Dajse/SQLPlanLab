@@ -124,7 +124,7 @@ Cuatro vistas más la pestaña `SQL`:
 
 | Vista | Contenido |
 |---|---|
-| `Results` | Grillas `Result N (filas)`; una pestaña por conjunto |
+| `Results` | Grillas cortas; hover: sentencia o bloque y posición; doble clic → `SQL` |
 | `Messages` | Mensajes PRINT y resumen (`results_text`) |
 | `Log` | Bitácora con hora (`messages_log`) |
 | `Plan` | Plan de ejecución gráfico (`plan_widget`) |

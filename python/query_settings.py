@@ -21,7 +21,7 @@ def validate_settings(values):
             raise ValueError(f"Configuracion no valida: {key} debe ser booleano.")
     for key, low, high in (
         ("rows", 1, 2_000_000_000), ("disk_mib", 16, 1_048_576),
-        ("ram_percent", 10, 95), ("timeout", 1, 3600), ("disk_timeout", 30, 86400),
+        ("ram_percent", 10, 95), ("timeout", 1, 86400), ("disk_timeout", 30, 86400),
     ):
         if type(result[key]) is not int or not low <= result[key] <= high:
             raise ValueError(f"Configuracion no valida: {key} requiere {low}-{high}.")
