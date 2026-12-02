@@ -29,6 +29,7 @@ TAB_ATTRS = frozenset({
     "results_mode", "_result_search",
     "_disk_path", "_disk_rows", "_disk_start", "_disk_end",
     "_result_sets", "_result_context", "_history_generation",
+    "_query_started_wall", "_query_ended_wall",
 })
 
 from PyQt6.QtWidgets import (
@@ -1273,6 +1274,8 @@ class QuerySessionTab(QWidget):
         self._dirty_files = []
         self.query_process = None
         self._last_duration = None
+        self._query_started_wall = None
+        self._query_ended_wall = None
         self.editor_process = None
         self.export_process = None
         self.page_process = None
@@ -2659,6 +2662,103 @@ class QuerySessionTab(QWidget):
             return ""
         return f" | Tiempo: {self.format_duration(duration)}"
 
+    EXECUTION_LABELS = {
+        "preview": "Consulta",
+        "disk": "Captura a disco",
+        "plan": "Plan",
+        "analysis": "Análisis",
+        "full_export": "Exportación completa",
+        "count": "Conteo",
+    }
+
+    EXECUTION_STATUS_HEADLINE = {
+        "success": "✅ Comando(s) completado(s) correctamente.",
+        "partial": "⚠️ Comando completado con advertencias (resultado parcial).",
+        "error": "❌ El comando no se completó.",
+        "timeout": "⏱ El comando no se completó (timeout).",
+        "cancelled": "⛔ El comando no se completó (cancelado por el usuario).",
+    }
+
+    @staticmethod
+    def format_wall(moment):
+        """Fecha/hora local con milisegundos, estilo SSMS. '—' si no hay dato."""
+        if moment is None:
+            return "—"
+        try:
+            return moment.strftime("%Y-%m-%d %H:%M:%S") + f".{moment.microsecond // 1000:03d}"
+        except (AttributeError, ValueError):
+            return "—"
+
+    def _execution_label(self, context):
+        operation = (context or {}).get("operation", "preview")
+        return self.EXECUTION_LABELS.get(operation, str(operation or "Consulta"))
+
+    def _connection_summary(self, context):
+        context = context or {}
+        alias = context.get("alias") or "sin alias"
+        host = context.get("host") or "—"
+        database = context.get("database") or "—"
+        return f"Servidor: {alias} ({host}) · Base de datos: {database}"
+
+    def execution_summary_lines(self, status, context=None, row_count=0, error_msg=None):
+        """Bloque de líneas estilo SSMS para la pestaña Messages."""
+        context = context if context is not None else getattr(self, "_query_context", {}) or {}
+        start_wall = getattr(self, "_query_started_wall", None)
+        end_wall = getattr(self, "_query_ended_wall", None)
+        duration = getattr(self, "_last_duration", None)
+        headline = self.EXECUTION_STATUS_HEADLINE.get(
+            status, self.EXECUTION_STATUS_HEADLINE["error"])
+        operation = (context or {}).get("operation", "preview")
+        lines = [f"{self._execution_label(context)}: {headline}"]
+        if operation == "preview":
+            sets = len(getattr(self, "_result_sets", []) or [])
+            if sets:
+                lines.append(f"({sets} conjunto(s), {row_count} fila(s) visible(s) en vista previa)")
+            else:
+                lines.append(f"({row_count} fila(s) afectada(s), sin grilla de resultados)")
+        elif operation == "disk":
+            lines.append(f"(captura a disco: {row_count} fila(s) guardada(s))")
+        elif operation == "full_export":
+            lines.append(f"(exportación: {row_count} fila(s))")
+        elif operation == "count":
+            lines.append(f"(total: {row_count} fila(s), consulta de conteo separada)")
+        elif operation == "plan":
+            lines.append(f"({row_count} nodo(s) de plan)")
+        elif operation == "analysis":
+            lines.append("(análisis de catálogo, no es un conteo del SELECT)")
+        else:
+            lines.append(f"({row_count} fila(s))")
+        lines.append(f"Inicio: {self.format_wall(start_wall)}")
+        lines.append(f"Fin: {self.format_wall(end_wall)}")
+        if duration is None:
+            lines.append("Duración: —")
+        else:
+            lines.append(f"Duración: {self.format_duration(duration)}")
+        lines.append(self._connection_summary(context))
+        if error_msg and status in ("error", "timeout", "cancelled", "partial"):
+            lines.append(f"Detalle: {str(error_msg)[:500]}")
+        return lines
+
+    def publish_execution_summary(self, status, context=None, row_count=0, error_msg=None):
+        """Anexar el resumen SSMS a Messages y dejar una línea en el Log."""
+        context = context if context is not None else getattr(self, "_query_context", {}) or {}
+        lines = self.execution_summary_lines(status, context, row_count, error_msg)
+        text = "\n".join(lines)
+        existing = self.results_text.toPlainText() if hasattr(self, "results_text") else ""
+        if existing.strip() and not existing.strip().startswith("⏳ Ejecutando"):
+            self.results_text.setPlainText(existing.rstrip() + "\n\n" + text)
+        else:
+            self.results_text.setPlainText(text)
+        start = self.format_wall(getattr(self, "_query_started_wall", None))
+        end = self.format_wall(getattr(self, "_query_ended_wall", None))
+        duration = getattr(self, "_last_duration", None)
+        elapsed = self.format_duration(duration) if duration is not None else "—"
+        headline = self.EXECUTION_STATUS_HEADLINE.get(
+            status, self.EXECUTION_STATUS_HEADLINE["error"])
+        self.log_message(f"{headline} | Inicio: {start} | Fin: {end} "
+                         f"| Duración: {elapsed} | {self._connection_summary(context)}")
+        return lines
+
     @staticmethod
     def result_block_label(preview):
         """Etiqueta corta del bloque GO que produjo el resultado, o cadena vacía."""
@@ -2827,6 +2927,8 @@ class QuerySessionTab(QWidget):
         self._stages_begin()
         self._query_context = context
         self._query_started = time.monotonic()
+        self._query_started_wall = datetime.now()
+        self._query_ended_wall = None
         self._last_duration = None
         self._query_stop_reason = ""
         self._query_final = None
@@ -2855,7 +2957,12 @@ class QuerySessionTab(QWidget):
         else:
             notice = "Ejecutando vista previa limitada..."
         self.results_notice.setText(notice)
-        self.log_message(f"⏳ Ejecutando {context['operation']} en {context['host']}...")
+        self.log_message(f"⏳ Ejecutando {context['operation']} en {context['host']}... "
+                         f"| Inicio: {self.format_wall(self._query_started_wall)}")
+        self.results_text.setPlainText(
+            f"⏳ Ejecutando {self._execution_label(context)}...\n"
+            f"Inicio: {self.format_wall(self._query_started_wall)}\n"
+            f"{self._connection_summary(context)}")
         process = QProcess(self)
         self.query_process = process
         process.setProgram(sys.executable)
@@ -2955,6 +3062,7 @@ class QuerySessionTab(QWidget):
             return
         self.query_timer.stop()
         self._last_duration = time.monotonic() - self._query_started
+        self._query_ended_wall = datetime.now()
         self.read_query_output()
         self.read_query_errors()
         status = "error"
@@ -3072,6 +3180,10 @@ class QuerySessionTab(QWidget):
                 affected_rows=row_count, error_msg=error_msg,
                 environment=context.get("env", "Dev"),
             )
+            try:
+                self.publish_execution_summary(status, context, row_count, error_msg)
+            except (AttributeError, ValueError, TypeError):
+                pass
             self.query_process.deleteLater()
             self.query_process = None
             self._query_output.clear()

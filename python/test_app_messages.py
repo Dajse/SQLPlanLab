@@ -317,5 +317,67 @@ class OpenInFinderSlotTests(AppMessagesPanelTests):
             os.remove(path)
 
 
+class ExecutionSummaryTests(AppMessagesPanelTests):
+    def _prime_execution(self, operation="preview", row_count=3):
+        from datetime import datetime
+        tab = self.window.active_tab()
+        tab.results_text.clear()
+        tab._result_sets = (
+            [{"columns": ["a"], "rows": [["1"]] * row_count,
+              "truncated": False, "shortened_cells": 0}]
+            if operation == "preview" and row_count else [])
+        context = {"operation": operation, "alias": "LOCAL-Dev",
+                   "host": "localhost", "database": "test", "env": "Dev"}
+        tab._query_context = dict(context)
+        tab._query_started_wall = datetime(2026, 12, 2, 10, 0, 0, 123000)
+        tab._query_ended_wall = datetime(2026, 12, 2, 10, 0, 1, 456000)
+        tab._last_duration = 1.333
+        return tab, context
+
+    def test_success_summary_shows_status_and_times(self):
+        tab, context = self._prime_execution("preview", 3)
+        lines = tab.publish_execution_summary("success", context, 3)
+        text = tab.results_text.toPlainText()
+        self.assertIn("completado(s) correctamente", text)
+        self.assertIn("Inicio: 2026-12-02 10:00:00.123", text)
+        self.assertIn("Fin: 2026-12-02 10:00:01.456", text)
+        self.assertIn("Duración: 00:00:01.333", text)
+        self.assertIn("Servidor: LOCAL-Dev (localhost)", text)
+        self.assertIn("Base de datos: test", text)
+        log = self.window.messages_log.toPlainText()
+        self.assertIn("completado(s) correctamente", log)
+        self.assertIn("Duración: 00:00:01.333", log)
+        self.assertEqual(lines, text.splitlines()[-len(lines):])
+
+    def test_error_summary_shows_failure_and_detail(self):
+        tab, context = self._prime_execution("preview", 0)
+        tab.publish_execution_summary("error", context, 0, "Login failed for user")
+        text = tab.results_text.toPlainText()
+        self.assertIn("no se completó", text)
+        self.assertIn("Detalle: Login failed for user", text)
+        self.assertIn("Inicio:", text)
+        self.assertIn("Duración:", text)
+
+    def test_timeout_cancelled_partial_headlines(self):
+        for status, headline in (("timeout", "timeout"),
+                                 ("cancelled", "cancelado"),
+                                 ("partial", "advertencias")):
+            tab, context = self._prime_execution("disk", 10)
+            tab.publish_execution_summary(status, context, 10, "motivo")
+            text = tab.results_text.toPlainText()
+            self.assertIn(headline, text)
+            self.assertIn("Inicio:", text)
+            self.assertIn("Fin:", text)
+
+    def test_missing_times_render_placeholder(self):
+        tab, context = self._prime_execution("count", 7)
+        tab._query_started_wall = None
+        tab._query_ended_wall = None
+        tab._last_duration = None
+        lines = tab.execution_summary_lines("success", context, 7)
+        self.assertIn("Inicio: —", lines)
+        self.assertIn("Duración: —", lines)
+
+
 if __name__ == "__main__":
     unittest.main()
