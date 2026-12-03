@@ -68,6 +68,13 @@ try:
     from python.sql_editor import SqlEditor, MAX_FORMAT_CHARS
     from python.capture_history import register_capture, update_capture
     from python.plan_view import PlanWidget
+    from python.app_paths import (
+        MIGRATABLE_ENTRIES as USER_DATA_ENTRIES,
+        display_path as display_user_path,
+        projects_dir as default_projects_dir,
+        remember_data_dir as remember_user_data_dir,
+        resolve_data_dir as resolve_user_data_dir,
+    )
 except ImportError as e:
     print(f"Error importing modules: {e}")
     print(f"Python path: {sys.path}")
@@ -616,7 +623,7 @@ class ProjectTreeWidget(QTreeWidget):
         super().__init__(parent)
         self.setHeaderLabel("📁 PROYECTOS")
         self.projects_dir = os.path.abspath(
-            projects_dir or os.path.expanduser("~/.cloudsqlops/projects"))
+            projects_dir or default_projects_dir())
         os.makedirs(self.projects_dir, exist_ok=True)
         self.setSortingEnabled(True)
         self.sortByColumn(0, Qt.SortOrder.AscendingOrder)
@@ -2557,7 +2564,9 @@ class QuerySessionTab(QWidget):
                 stamp = datetime.fromisoformat(record["started"]).strftime("%Y%m%d-%H:%M:%S")
                 item = QListWidgetItem(f"{stamp} (rows:{record['rows']})")
                 item.setData(Qt.ItemDataRole.UserRole, record)
-                item.setToolTip(f"{record['state']}: {record['reason']}\n{record['path']}")
+                item.setToolTip(
+                    f"{record['state']}: {record['reason']}\n"
+                    f"{display_user_path(record['path'])}")
                 self.execution_list.addItem(item)
                 if record["path"] == selected_path:
                     self.execution_list.setCurrentItem(item)
@@ -2582,7 +2591,7 @@ class QuerySessionTab(QWidget):
             state = "interrumpida/incompleta"
         self.execution_metadata.setText(
             f"Disco | guardadas: {record['rows']} | {state}\n"
-            f"{record['reason']}\n{record['path']}")
+            f"{record['reason']}\n{display_user_path(record['path'])}")
 
     def open_history_capture(self, item):
         self.load_disk_capture(item.data(Qt.ItemDataRole.UserRole)["path"])
@@ -4471,6 +4480,7 @@ class CloudSqlOpsApp(QMainWindow):
             self.setWindowIcon(QIcon(str(APP_ICON_PATH)))
         
         # Initialize backend managers
+        # (ConfigManager migra ~/.cloudsqlops -> ~/.config/sqlplanlab al iniciar.)
         self.config = ConfigManager()
         self.cache = CacheManager()
         self.audit = AuditLogger()
@@ -4992,7 +5002,7 @@ class CloudSqlOpsApp(QMainWindow):
                                "resource_group", "auth_method", "sql_user")
 
     def sessions_file_path(self):
-        """Ruta de sesiones guardadas (~/.cloudsqlops/sessions.json)."""
+        """Ruta de sesiones guardadas (~/.config/sqlplanlab/sessions.json)."""
         try:
             config_file = getattr(getattr(self, "config", None), "config_file", "")
             if isinstance(config_file, str) and config_file:
@@ -5000,7 +5010,8 @@ class CloudSqlOpsApp(QMainWindow):
                                      "sessions.json")
         except (AttributeError, TypeError, ValueError):
             pass
-        return os.path.expanduser(os.path.join("~", ".cloudsqlops", "sessions.json"))
+        return os.path.expanduser(
+            os.path.join("~", ".config", "sqlplanlab", "sessions.json"))
 
     def sessions_snapshot(self):
         """Foto serializable de colecciones, SQL y resultados (sin secretos)."""
@@ -5813,6 +5824,34 @@ class CloudSqlOpsApp(QMainWindow):
             spin.setEnabled(check.isChecked())
             check.toggled.connect(spin.setEnabled)
 
+        data_group = QGroupBox("Datos de usuario")
+        data_form = QFormLayout(data_group)
+        self.data_dir_label = QLabel(display_user_path(resolve_user_data_dir()))
+        self.data_dir_label.setToolTip(resolve_user_data_dir())
+        self.data_dir_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        data_form.addRow(QLabel("Carpeta actual:"), self.data_dir_label)
+        data_dir_row = QHBoxLayout()
+        data_dir_row.setContentsMargins(0, 0, 0, 0)
+        self.data_dir_edit = QLineEdit(resolve_user_data_dir())
+        self.data_dir_edit.setPlaceholderText("~/.config/sqlplanlab")
+        self.data_dir_edit.setToolTip("Carpeta de config, sesiones, auditoría, caché y proyectos ($HOME se abrevia al mostrar)")
+        self.data_dir_edit.setClearButtonEnabled(True)
+        data_dir_row.addWidget(self.data_dir_edit, 1)
+        browse_data_btn = QPushButton("Examinar...")
+        browse_data_btn.setToolTip("Elegir la carpeta de datos de usuario")
+        browse_data_btn.clicked.connect(self.browse_data_dir)
+        data_dir_row.addWidget(browse_data_btn)
+        apply_data_btn = QPushButton("Aplicar")
+        apply_data_btn.setToolTip("Mover los datos a la nueva carpeta y recordarla (reinicia la app para usarla)")
+        apply_data_btn.clicked.connect(self.apply_data_dir)
+        data_dir_row.addWidget(apply_data_btn)
+        data_form.addRow(QLabel("Nueva carpeta:"), data_dir_row)
+        data_group.setLayout(data_form)
+        layout.addWidget(data_group)
+        layout.addWidget(self._settings_hint(
+            "La carpeta de datos guarda config, sesiones, auditoría, caché y proyectos. "
+            "Aplicar mueve los archivos, recuerda la ruta y pide reiniciar la app."))
+
         files_group = QGroupBox("Archivos y mantenimiento")
         files_layout = QVBoxLayout(files_group)
         self.clean_captures_btn = QPushButton("Limpiar archivos de captures...")
@@ -5919,7 +5958,49 @@ class CloudSqlOpsApp(QMainWindow):
             tab.update_query_policy_label()
         self.settings_status.setText("Configuracion guardada. Se aplica a nuevas ejecuciones.")
         self.log_message("✅ Configuracion guardada.")
-    
+
+    def browse_data_dir(self):
+        """Elegir con diálogo la carpeta de datos de usuario."""
+        chosen = QFileDialog.getExistingDirectory(
+            self, "Carpeta de datos de usuario",
+            self.data_dir_edit.text().strip() or resolve_user_data_dir())
+        if chosen:
+            self.data_dir_edit.setText(chosen)
+
+    def apply_data_dir(self):
+        """Mover los datos a la nueva carpeta, recordarla y pedir reinicio."""
+        new_dir = os.path.abspath(
+            os.path.expanduser(self.data_dir_edit.text().strip()))
+        if not new_dir or new_dir == os.path.abspath(os.path.expanduser("~")):
+            self.settings_status.setText("Carpeta no válida.")
+            return
+        current = resolve_user_data_dir()
+        if os.path.abspath(new_dir) == os.path.abspath(current):
+            self.settings_status.setText("Sin cambios: ya usas esa carpeta.")
+            return
+        try:
+            os.makedirs(new_dir, mode=0o700, exist_ok=True)
+            moved = []
+            for entry in USER_DATA_ENTRIES:
+                src = os.path.join(current, entry)
+                dst = os.path.join(new_dir, entry)
+                if os.path.lexists(src) and not os.path.lexists(dst):
+                    shutil.move(src, dst)
+                    moved.append(entry)
+            remember_user_data_dir(new_dir)
+        except OSError as error:
+            self.settings_status.setText(f"No se pudo aplicar la carpeta: {error}")
+            self.log_message(f"❌ No se pudo mover la carpeta de datos: {error}")
+            return
+        self.data_dir_label.setText(display_user_path(new_dir))
+        self.data_dir_label.setToolTip(new_dir)
+        detail = f" ({', '.join(moved)})" if moved else " (sin archivos que mover)"
+        self.settings_status.setText(
+            f"Carpeta de datos actualizada a {display_user_path(new_dir)}{detail}. "
+            "Reinicia la app para usarla.")
+        self.log_message(
+            f"📁 Carpeta de datos -> {new_dir}{detail}. Reinicia la app.")
+
     def show_connection_dialog(self):
         """Mostrar diálogo de conexión (para la colección activa)."""
         dialog = ServerConnectionDialog(self.config, self)

@@ -251,11 +251,12 @@ class QueryUITests(unittest.TestCase):
     def test_settings_tab_groups_sections_professionally(self):
         groups = {group.title() for group in self.window.findChildren(app_module.QGroupBox)}
         self.assertEqual(groups, {"Vista previa y ejecución", "Captura a disco y recursos",
-                                 "Archivos y mantenimiento"})
+                                 "Datos de usuario", "Archivos y mantenimiento"})
         for name in ("limit_rows_check", "limit_disk_check", "ram_limit_check",
                      "disk_rows_spin", "disk_size_spin", "ram_percent_spin",
                      "disk_timeout_spin", "transitions_spin", "timeout_spin",
-                     "timeout_unit", "clean_captures_btn",
+                     "timeout_unit", "clean_captures_btn", "data_dir_edit",
+                     "data_dir_label",
                      "settings_status"):
             self.assertTrue(hasattr(self.window, name), name)
         for name in ("reset_collections_btn", "clear_history_btn",

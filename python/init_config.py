@@ -23,7 +23,11 @@ class ConfigInitializer:
     def __init__(self):
         self.base_path = Path(__file__).parent.parent
         self.config_sh_path = self.base_path / "config" / "config.sh"
-        self.config_dir = Path.home() / ".cloudsqlops"
+        try:
+            from app_paths import resolve_data_dir
+            self.config_dir = Path(resolve_data_dir())
+        except ImportError:
+            self.config_dir = Path.home() / ".config" / "sqlplanlab"
         self.config_json_path = self.config_dir / "config.json"
         
     def parse_config_sh(self) -> List[Dict[str, str]]:

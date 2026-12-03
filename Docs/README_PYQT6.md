@@ -438,7 +438,7 @@ SQLPlanLab/
 ## 🔧 Configuración
 
 ### config.json
-Ubicación: `~/.cloudsqlops/config.json`
+Ubicación: `~/.config/sqlplanlab/config.json` (legado `~/.cloudsqlops/` se migra solo al arrancar)
 
 Estructura:
 ```json

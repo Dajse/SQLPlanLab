@@ -4,10 +4,23 @@ Config Manager - Gestiona configuración del proyecto
 import json
 import os
 import re
+import sys
 import tempfile
 import copy
 from typing import Dict, Any, Optional
 import logging
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    from app_paths import config_file as _default_config_file
+    from app_paths import config_backup_file as _default_backup_file
+    from app_paths import migrate_legacy_data as _migrate_legacy_data
+except ImportError:  # uso standalone sin el paquete
+    _default_config_file = lambda data_dir=None: os.path.expanduser(
+        os.path.join("~", ".config", "sqlplanlab", "config.json"))
+    _default_backup_file = lambda data_dir=None: os.path.expanduser(
+        os.path.join("~", ".config", "sqlplanlab", "config_backup.json"))
+    _migrate_legacy_data = lambda target=None: {"moved": [], "skipped": []}
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -16,8 +29,22 @@ logger = logging.getLogger(__name__)
 class ConfigManager:
     """Gestiona configuración persistente"""
     
-    def __init__(self, config_file: str = "~/.cloudsqlops/config.json"):
-        self.config_file = os.path.expanduser(config_file)
+    def __init__(self, config_file: str = None):
+        # Migrar ~/.cloudsqlops -> ~/.config/sqlplanlab solo cuando se usa la
+        # ubicación por defecto (rutas explícitas de tests no tocan el home real).
+        if not config_file:
+            try:
+                migrated = _migrate_legacy_data()
+                if migrated.get("moved"):
+                    logger.info(f"Datos de usuario migrados: {', '.join(migrated['moved'])}")
+                if migrated.get("skipped"):
+                    logger.warning(
+                        "Datos no migrados (ya existen en destino, revisar a mano): "
+                        + ", ".join(migrated["skipped"]))
+            except OSError as error:
+                logger.warning(f"No se pudo migrar ~/.cloudsqlops: {error}")
+        self.config_file = (os.path.expanduser(config_file)
+                            if config_file else _default_config_file())
         os.makedirs(os.path.dirname(self.config_file), exist_ok=True)
         self.config = self._load_config()
         logger.info(f"Config manager initialized at {self.config_file}")
@@ -202,7 +229,7 @@ class ConfigManager:
         """Exportar configuración"""
         try:
             if not filepath:
-                filepath = os.path.expanduser("~/.cloudsqlops/config_backup.json")
+                filepath = _default_backup_file()
             
             with open(filepath, 'w') as f:
                 json.dump(self.config, f, indent=2)
@@ -484,24 +511,32 @@ class ConfigManager:
         return {"alias": match["alias"], "database": clean_db}
 
 
-# Instancia global
+# Instancia global perezosa: no toca el disco al importar (los tests y el
+# arranque con rutas explícitas no deben crear la carpeta de datos real).
 from datetime import datetime
-_config_manager = ConfigManager()
+_config_manager = None
+
+
+def _get_manager() -> "ConfigManager":
+    global _config_manager
+    if _config_manager is None:
+        _config_manager = ConfigManager()
+    return _config_manager
 
 
 def get(key: str, default: Any = None) -> Any:
     """Interfaz para Swift"""
-    return _config_manager.get(key, default)
+    return _get_manager().get(key, default)
 
 
 def set(key: str, value: Any) -> bool:
     """Interfaz para Swift"""
-    return _config_manager.set(key, value)
+    return _get_manager().set(key, value)
 
 
 def add_project(name: str, description: str, servers: list = None) -> bool:
     """Interfaz para Swift"""
-    return _config_manager.add_project(name, description, servers)
+    return _get_manager().add_project(name, description, servers)
 
 
 if __name__ == "__main__":

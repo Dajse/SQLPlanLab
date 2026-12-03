@@ -82,5 +82,5 @@ captures/               # Capturas a disco (no versionado)
 Docs/                   # Documentación
 ```
 
-Datos de usuario en `~/.cloudsqlops/` (config, auditoría, caché, proyectos) —
+Datos de usuario en `~/.config/sqlplanlab/` (config, auditoría, caché, proyectos) —
 no se versionan y se conservan al actualizar.

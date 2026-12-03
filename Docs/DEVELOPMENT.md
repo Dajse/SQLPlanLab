@@ -237,7 +237,7 @@ print("Python output: \(output)")
 ### Check SQLite Audit Log
 
 ```bash
-sqlite3 ~/.cloudsqlops/audit.db
+sqlite3 ~/.config/sqlplanlab/audit.db
 SELECT * FROM audit_log LIMIT 10;
 ```
 

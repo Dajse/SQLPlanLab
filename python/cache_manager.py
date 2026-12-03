@@ -4,9 +4,17 @@ Cache Manager - Gestiona caché de resultados con TTL
 import pickle
 import time
 import os
+import sys
 from typing import Any, Optional, Dict
 import json
 import logging
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    from app_paths import cache_dir as _default_cache_dir
+except ImportError:
+    _default_cache_dir = lambda data_dir=None: os.path.expanduser(
+        os.path.join("~", ".config", "sqlplanlab", "cache"))
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -15,8 +23,9 @@ logger = logging.getLogger(__name__)
 class CacheManager:
     """Gestiona caché de resultados con tiempo de expiración"""
     
-    def __init__(self, cache_dir: str = "~/.cloudsqlops/cache"):
-        self.cache_dir = os.path.expanduser(cache_dir)
+    def __init__(self, cache_dir: str = None):
+        self.cache_dir = (os.path.expanduser(cache_dir)
+                          if cache_dir else _default_cache_dir())
         os.makedirs(self.cache_dir, exist_ok=True)
         self.memory_cache: Dict[str, Dict[str, Any]] = {}
         logger.info(f"Cache manager initialized at {self.cache_dir}")

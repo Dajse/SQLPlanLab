@@ -3,9 +3,22 @@ Audit Logger - Registra todas las operaciones para auditoría
 """
 import sqlite3
 import os
+import sys
 from datetime import datetime
 from typing import List, Dict, Any, Optional
 import logging
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    from app_paths import audit_db as _default_audit_db
+    from app_paths import audit_export_file as _default_export_file
+except ImportError:
+    def _default_audit_db(data_dir=None):
+        return os.path.expanduser(
+            os.path.join("~", ".config", "sqlplanlab", "audit.db"))
+    def _default_export_file(name, data_dir=None):
+        return os.path.expanduser(
+            os.path.join("~", ".config", "sqlplanlab", name))
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -14,8 +27,9 @@ logger = logging.getLogger(__name__)
 class AuditLogger:
     """Registra auditoría en SQLite"""
     
-    def __init__(self, db_path: str = "~/.cloudsqlops/audit.db"):
-        self.db_path = os.path.expanduser(db_path)
+    def __init__(self, db_path: str = None):
+        self.db_path = (os.path.expanduser(db_path)
+                        if db_path else _default_audit_db())
         os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
         self._initialize_db()
         logger.info(f"Audit logger initialized at {self.db_path}")
@@ -138,7 +152,7 @@ class AuditLogger:
             if format == "csv":
                 import csv
                 if not filepath:
-                    filepath = os.path.expanduser("~/.cloudsqlops/audit_export.csv")
+                    filepath = _default_export_file("audit_export.csv")
                 
                 with open(filepath, 'w', newline='') as f:
                     if logs:
@@ -151,7 +165,7 @@ class AuditLogger:
             elif format == "json":
                 import json
                 if not filepath:
-                    filepath = os.path.expanduser("~/.cloudsqlops/audit_export.json")
+                    filepath = _default_export_file("audit_export.json")
                 
                 with open(filepath, 'w') as f:
                     json.dump(logs, f, indent=2)

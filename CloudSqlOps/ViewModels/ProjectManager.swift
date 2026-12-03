@@ -8,7 +8,7 @@ class ProjectManager: NSObject, ObservableObject {
     @Published var isLoading = false
     @Published var errorMessage: String?
     
-    private let configPath = "~/.cloudsqlops/config.json"
+    private let configPath = "~/.config/sqlplanlab/config.json"
     
     override init() {
         super.init()

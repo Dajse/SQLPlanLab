@@ -301,7 +301,7 @@ echo ""
 
 # ------------------------------------------------------- 11. Directorios
 step "11. Directorios de usuario"
-mkdir -p ~/.cloudsqlops/cache ~/.cloudsqlops/backups && ok "~/.cloudsqlops/{cache,backups}"
+mkdir -p ~/.config/sqlplanlab/cache ~/.config/sqlplanlab/backups && ok "~/.config/sqlplanlab/{cache,backups}"
 echo ""
 
 # --------------------------------------- 11b. Config local de servidores
