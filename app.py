@@ -4574,29 +4574,45 @@ class CloudSqlOpsApp(QMainWindow):
         self.collections_list.setToolTip("Cada colección agrupa pestañas bajo su propia conexión")
         self.collections_list.currentRowChanged.connect(self._on_collection_selected)
         middle_layout.addWidget(self.collections_list)
-        collections_buttons = QHBoxLayout()
-        collections_buttons.setContentsMargins(0, 0, 0, 0)
-        new_collection_btn = QPushButton("+ Nueva")
-        new_collection_btn.setToolTip("Crear una colección de sesiones")
-        new_collection_btn.clicked.connect(self.new_collection)
-        collections_buttons.addWidget(new_collection_btn)
-        delete_collection_btn = QPushButton("−")
-        delete_collection_btn.setObjectName("delete_collection_btn")
-        delete_collection_btn.setToolTip("Eliminar la colección activa (sus pestañas se cierran)")
-        delete_collection_btn.clicked.connect(self.delete_collection)
-        collections_buttons.addWidget(delete_collection_btn)
+        self.collections_toolbar = QHBoxLayout()
+        self.collections_toolbar.setContentsMargins(0, 0, 0, 0)
+        self.collections_toolbar.setSpacing(2)
+        compact_style = ("QToolButton { border: 1px solid transparent; border-radius: 4px; "
+                         "padding: 2px; font-size: 13px; }"
+                         "QToolButton:hover { background: #e8eaed; border: 1px solid #dadce0; }")
+
+        def collection_tool(text, name, tooltip, slot, blue=False):
+            button = QToolButton()
+            button.setText(text)
+            button.setObjectName(name)
+            button.setToolTip(tooltip)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setFixedSize(30, 26)
+            if blue:
+                button.setStyleSheet("QToolButton { background-color: #2196F3; color: white; "
+                                     "border-radius: 4px; padding: 2px; font-size: 13px; font-weight: bold; }"
+                                     "QToolButton:hover { background-color: #1e88e5; }")
+            else:
+                button.setStyleSheet(compact_style)
+            button.clicked.connect(slot)
+            self.collections_toolbar.addWidget(button)
+            return button
+
+        self.new_collection_btn = collection_tool(
+            "+", "new_collection_btn", "Nueva colección (+): crear una colección de sesiones",
+            self.new_collection)
+        collection_tool("−", "delete_collection_btn",
+                        "Eliminar la colección activa (sus pestañas se cierran)",
+                        self.delete_collection)
         # Connection button (cambia la conexión de la colección activa)
-        self.connection_btn = QPushButton("⚙️ Conexión")
-        self.connection_btn.setStyleSheet("QPushButton { background-color: #2196F3; color: white; padding: 8px; border-radius: 4px; font-weight: bold; }")
-        self.connection_btn.clicked.connect(self.show_connection_dialog)
-        self.connection_btn.setToolTip("Cambiar la conexión de la colección activa")
-        collections_buttons.addWidget(self.connection_btn)
-        save_sessions_btn = QPushButton("💾 Guardar")
-        save_sessions_btn.setObjectName("save_sessions_btn")
-        save_sessions_btn.setToolTip("Guardar todas las sesiones con su estado y resultados para continuar después")
-        save_sessions_btn.clicked.connect(self.save_sessions)
-        collections_buttons.addWidget(save_sessions_btn)
-        middle_layout.addLayout(collections_buttons)
+        self.connection_btn = collection_tool(
+            "⚙", "connection_btn", "Conexión (⚙): cambiar la conexión de la colección activa",
+            self.show_connection_dialog, blue=True)
+        collection_tool("💾", "save_sessions_btn",
+                        "Guardar (💾): guardar todas las sesiones con su estado y resultados",
+                        self.save_sessions)
+        self.collections_toolbar.addStretch(1)
+        middle_layout.addLayout(self.collections_toolbar)
 
         # Database tree
         database_heading = QHBoxLayout()

@@ -160,17 +160,22 @@ class SessionCollectionTests(unittest.TestCase):
 
 
 class SessionAdminTests(SessionCollectionTests):
-    def test_collection_buttons_include_delete_and_save(self):
+    def test_collection_toolbar_is_compact_like_vscode(self):
         def by_name(name):
             return self.window.findChild(
-                app_module.QPushButton, name,
+                app_module.QToolButton, name,
                 options=app_module.Qt.FindChildOption.FindChildrenRecursively)
-        delete_btn = by_name("delete_collection_btn")
-        save_btn = by_name("save_sessions_btn")
-        self.assertIsNotNone(delete_btn)
-        self.assertIsNotNone(save_btn)
-        self.assertEqual(delete_btn.text(), "−")
-        self.assertEqual(save_btn.text(), "💾 Guardar")
+        buttons = {name: by_name(name) for name in (
+            "new_collection_btn", "delete_collection_btn",
+            "connection_btn", "save_sessions_btn")}
+        for name, button in buttons.items():
+            self.assertIsNotNone(button, name)
+            self.assertLessEqual(button.maximumWidth(), 34, name)
+        self.assertLessEqual(self.window.collections_toolbar.spacing(), 2)
+        self.assertTrue(buttons["new_collection_btn"].toolTip())
+        self.assertTrue(buttons["delete_collection_btn"].toolTip())
+        self.assertTrue(buttons["connection_btn"].toolTip())
+        self.assertTrue(buttons["save_sessions_btn"].toolTip())
 
     def test_delete_collection_keeps_one(self):
         self.window.new_collection()
