@@ -418,5 +418,91 @@ class FooterNoticeTests(AppMessagesPanelTests):
         self.assertEqual(tab.footer_full_text(), tab.results_notice.text())
 
 
+class StageInfoTests(AppMessagesPanelTests):
+    def test_chips_explain_each_stage_and_where_it_runs(self):
+        tab = self.window.active_tab()
+        tips = {app_module.QuerySessionTab.STAGE_DEFS[index]["key"]: tab.stage_chips[index].toolTip()
+                for index in range(len(tab.stage_chips))}
+        self.assertEqual(set(tips), {"connect", "execute", "receive", "present"})
+        for tip in tips.values():
+            self.assertIn("Clic para ver el detalle", tip)
+        self.assertIn("servidor", tips["connect"].lower())
+        self.assertIn("servidor", tips["execute"].lower())
+        self.assertIn("cliente", tips["receive"].lower())
+        self.assertIn("cliente", tips["present"].lower())
+
+    def test_clicking_stage_shows_its_log_in_messages_panel(self):
+        tab = self.window.active_tab()
+        tab.show_stage_detail("receive")
+        self.assertEqual(tab.messages_mode, "stage")
+        texts = [tab.app_messages_list.item(row).text()
+                 for row in range(tab.app_messages_list.count())]
+        self.assertTrue(any("Respuesta" in text for text in texts))
+        tab.clear_app_messages()
+        self.assertEqual(tab.messages_mode, "live")
+
+    def test_messages_title_button_returns_to_live(self):
+        tab = self.window.active_tab()
+        tab.show_stage_detail("execute")
+        tab.messages_title_btn.click()
+        self.assertEqual(tab.messages_mode, "live")
+
+    def test_follow_mode_tracks_stages_and_returns_on_finish(self):
+        tab = self.window.active_tab()
+        tab.set_stages_follow(True)
+        self.assertTrue(tab.stages_follow())
+        tab._stages_begin()
+        self.assertEqual(tab.messages_mode, "stage")
+        tab._stage_activate(2)
+        texts = [tab.app_messages_list.item(row).text()
+                 for row in range(tab.app_messages_list.count())]
+        self.assertTrue(any("Respuesta" in text for text in texts))
+        tab._stages_finish("success")
+        self.assertEqual(tab.messages_mode, "live")
+        self.assertFalse(tab.stages_follow())
+
+    def test_chip_click_takes_over_follow_mode(self):
+        tab = self.window.active_tab()
+        tab.set_stages_follow(True)
+        tab._on_stage_chip_clicked(1)
+        self.assertFalse(tab.stages_follow())
+        self.assertEqual(tab.messages_mode, "stage")
+        self.assertEqual(tab.messages_stage, "execute")
+
+    def test_live_messages_resume_after_stage_detail(self):
+        tab = self.window.active_tab()
+        tab.log_message("antes del detalle")
+        tab.show_stage_detail("connect")
+        tab.log_message("durante el detalle")
+        tab.show_live_messages()
+        texts = [tab.app_messages_list.item(row).text()
+                 for row in range(tab.app_messages_list.count())]
+        self.assertTrue(any("antes del detalle" in text for text in texts))
+        self.assertTrue(any("durante el detalle" in text for text in texts))
+
+
+class ExplainErrorTests(AppMessagesPanelTests):
+    HY000 = ("ERROR bloque 1 (líneas 1-403 del script). Detalle del controlador/servidor: "
+             "('HY000', '[HY000] [Microsoft][ODBC Driver 18 for SQL Server][SQL Server]"
+             "Unspecified error occurred on SQL Server. "
+             "Connection may have been terminated by the server. (0) (SQLGetData)')")
+
+    def test_hy000_points_to_server_termination_and_retry(self):
+        causa, accion = app_module.QuerySessionTab.explain_error(self.HY000)
+        self.assertIn("servidor", causa.lower())
+        self.assertTrue(accion.strip())
+
+    def test_summary_includes_cause_and_action(self):
+        tab = self.window.active_tab()
+        context = {"operation": "preview", "alias": "SRV1", "host": "h",
+                   "database": "db", "env": "DEV"}
+        stopped = ("Se presentaron inconvenientes en 1 bloque(s). "
+                   "Consulte Messages para el detalle. " + self.HY000)
+        tab.publish_execution_summary("partial", context, 5, stopped)
+        text = tab.results_text.toPlainText()
+        self.assertIn("Causa probable:", text)
+        self.assertIn("Acción sugerida:", text)
+
+
 if __name__ == "__main__":
     unittest.main()

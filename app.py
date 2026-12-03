@@ -42,7 +42,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import (
     Qt, QTimer, pyqtSignal, QThread, QObject, QSize, QUrl,
-    QAbstractTableModel, QModelIndex, QProcess
+    QAbstractTableModel, QModelIndex, QProcess, QEvent
 )
 from PyQt6.QtGui import QFont, QColor, QBrush, QIcon, QPixmap, QTextCursor, QActionGroup, QKeySequence, QShortcut, QDesktopServices, QTextOption
 
@@ -1276,6 +1276,11 @@ class QuerySessionTab(QWidget):
         self._last_duration = None
         self._query_started_wall = None
         self._query_ended_wall = None
+        self._query_context = {}
+        self._result_context = None
+        self.messages_mode = "live"
+        self.messages_stage = None
+        self._stages_follow = False
         self.editor_process = None
         self.export_process = None
         self.page_process = None
@@ -1771,7 +1776,16 @@ class QuerySessionTab(QWidget):
         history_layout = QVBoxLayout(self.history_panel)
         history_layout.setContentsMargins(5, 5, 5, 5)
         stages_heading = QHBoxLayout()
-        stages_heading.addWidget(QLabel("ETAPAS"))
+        self.stages_follow_btn = QPushButton("ETAPAS")
+        self.stages_follow_btn.setFlat(True)
+        self.stages_follow_btn.setCheckable(True)
+        self.stages_follow_btn.setStyleSheet(
+            "QPushButton { text-align: left; font-weight: bold; border: none; padding: 0; }"
+            "QPushButton:hover { text-decoration: underline; }")
+        self.stages_follow_btn.setToolTip(
+            "Seguimiento automático: muestra el log de cada etapa y al terminar vuelve a mensajes")
+        self.stages_follow_btn.toggled.connect(self.set_stages_follow)
+        stages_heading.addWidget(self.stages_follow_btn)
         self.stages_total = QLabel("Sin ejecución.")
         self.stages_total.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
         stages_heading.addWidget(self.stages_total, 1)
@@ -1785,11 +1799,21 @@ class QuerySessionTab(QWidget):
             chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
             chip.setWordWrap(True)
             chip.setMinimumWidth(40)
+            chip.setCursor(Qt.CursorShape.PointingHandCursor)
+            chip.installEventFilter(self)
             self.stages_row.addWidget(chip, 1)
             self.stage_chips.append(chip)
+        self._refresh_stage_tips()
         history_layout.addLayout(self.stages_row)
         messages_heading = QHBoxLayout()
-        messages_heading.addWidget(QLabel("MENSAJES SISTEMA"))
+        self.messages_title_btn = QPushButton("MENSAJES SISTEMA")
+        self.messages_title_btn.setFlat(True)
+        self.messages_title_btn.setStyleSheet(
+            "QPushButton { text-align: left; font-weight: bold; border: none; padding: 0; }"
+            "QPushButton:hover { text-decoration: underline; }")
+        self.messages_title_btn.setToolTip("Volver a los mensajes en vivo")
+        self.messages_title_btn.clicked.connect(self.show_live_messages)
+        messages_heading.addWidget(self.messages_title_btn)
         clear_messages_btn = QPushButton("Limpiar")
         clear_messages_btn.setToolTip("Limpiar la lista de mensajes del sistema")
         clear_messages_btn.clicked.connect(self.clear_app_messages)
@@ -2585,7 +2609,8 @@ class QuerySessionTab(QWidget):
                 + (" | Fragmento por limite de 8 MiB; ▶ continua sin omitir filas."
                    if result["page_fragment"] else "")
                 + " | Valores acotados (detalle en Messages)."
-                f" {result['disk']['reason']}", self._disk_context or self._query_context)
+                f" {result['disk']['reason']}",
+                getattr(self, "_disk_context", None) or getattr(self, "_query_context", None))
             self.update_disk_controls()
             self.refresh_sql_footer()
             if ((CAPTURES_DIRECTORY / "history.sqlite").exists()
@@ -2826,7 +2851,44 @@ class QuerySessionTab(QWidget):
         lines.append(self._connection_summary(context))
         if error_msg and status in ("error", "timeout", "cancelled", "partial"):
             lines.append(f"Detalle: {str(error_msg)[:500]}")
+            causa, accion = self.explain_error(error_msg)
+            lines.append(f"Causa probable: {causa}")
+            lines.append(f"Acción sugerida: {accion}")
         return lines
+
+    @staticmethod
+    def explain_error(error_msg):
+        """Causa probable y acción sugerida en lenguaje entendible."""
+        text = str(error_msg or "")
+        lowered = text.lower()
+        if "terminated by the server" in lowered or "hy000" in lowered:
+            return ("El servidor cortó la conexión a mitad de la lectura "
+                    "(límite de recursos, cierre por inactividad o conmutación).",
+                    "Reintenta la ejecución; si se repite, corre en ventana de menor carga, "
+                    "reduce el alcance o revisa los límites del servicio/BD.")
+        if "timeout" in lowered:
+            return ("La espera superó el timeout configurado (incluye conexión y lectura).",
+                    "Sube el timeout en Ajustes, acota el query o usa captura a disco.")
+        if "256 mib" in lowered or "256 miB".lower() in lowered:
+            return ("El resultado superó los 256 MiB de memoria del proceso SQL.",
+                    "Baja las filas del preview, filtra columnas pesadas o usa captura a disco.")
+        if "ram" in lowered and ("porcent" in lowered or "percent" in lowered):
+            return ("El proceso superó el porcentaje de RAM permitido.",
+                    "Reduce filas/límites o sube el % de RAM en Ajustes.")
+        if "demasiado grande" in lowered or "too large" in lowered:
+            return ("La respuesta excede el tamaño máximo permitido por la app.",
+                    "Página con captura a disco o exporta por conjuntos en lugar del preview.")
+        if "cancelad" in lowered:
+            return ("La ejecución fue cancelada por el usuario.",
+                    "Vuelve a ejecutar cuando quieras; lo ya confirmado en el servidor no se revierte.")
+        if "inesperadamente" in lowered or "crashexit" in lowered or "crashed" in lowered:
+            return ("El proceso SQL terminó de forma inesperada.",
+                    "Reintenta; si persiste, simplifica el query y revisa el Log para el detalle.")
+        if "inconvenientes en" in lowered or "stopped" in lowered or "error" in lowered:
+            return ("Uno o más bloques devolvieron error del motor o del controlador.",
+                    "Lee el Detalle de arriba (bloque y líneas), corrige ese bloque y reejecuta.")
+        return ("No se pudo clasificar el error automáticamente.",
+                "Copia el Detalle de arriba y revísalo contra el Log; reintenta acotando el query.")
 
     def publish_execution_summary(self, status, context=None, row_count=0, error_msg=None):
         """Anexar el resumen SSMS a Messages y dejar una línea en el Log."""
@@ -3481,6 +3543,20 @@ class QuerySessionTab(QWidget):
         {"key": "receive", "label": "Respuesta", "color": "#7b1fa2"},
         {"key": "present", "label": "Presentar", "color": "#2e7d32"},
     )
+    STAGE_INFO = {
+        "connect": ("Conectar",
+                    "Abre la conexión: red, autenticación (Entra ID/SQL) y base de datos.",
+                    "Dónde: red y servidor. El cliente solo inicia el apretón de manos."),
+        "execute": ("Ejecutar",
+                    "Envía el batch; el motor lo compila y lo pone en marcha.",
+                    "Dónde: servidor. El cliente espera el primer resultado."),
+        "receive": ("Respuesta",
+                    "Lee filas y mensajes del driver mientras el servidor produce.",
+                    "Dónde: servidor → red → cliente."),
+        "present": ("Presentar",
+                    "Arma grillas, Messages y pie con lo recibido.",
+                    "Dónde: cliente (tu equipo)."),
+    }
     STAGE_OUTCOME_TEXT = {
         "ok": "✔ Lista",
         "partial": "⚠ Parcial",
@@ -3722,6 +3798,10 @@ class QuerySessionTab(QWidget):
         self._stages_total_end = now
         self._stage_outcome = outcome
         self._render_stages()
+        if self.stages_follow():
+            self._stages_follow = False
+            self._sync_follow_button()
+            self.show_live_messages()
 
     def _stage_elapsed(self, index, now):
         start = self._stage_start[index]
@@ -3783,13 +3863,174 @@ class QuerySessionTab(QWidget):
             self.stages_total.setText(f"En curso… {total}")
         else:
             self.stages_total.setText("Sin ejecución.")
+        self._follow_active_stage()
 
     def _tick_stages(self):
         """Refrescar cronómetros mientras hay una ejecución en curso."""
         if (self.query_process is not None and self._stage_outcome is None
                 and self._stages_total_start is not None):
             self._render_stages()
-    
+
+    def _refresh_stage_tips(self):
+        """Tooltip estático por etapa: qué hace y dónde trabaja + pista de clic."""
+        for index, definition in enumerate(self.STAGE_DEFS):
+            info = self.STAGE_INFO.get(definition["key"])
+            if info is None or index >= len(self.stage_chips):
+                continue
+            label, what, where = info
+            self.stage_chips[index].setToolTip(
+                f"{label}\n{what}\n{where}\nClic para ver el detalle de la ejecución.")
+
+    def eventFilter(self, watched, event):
+        """Clic en una ficha de etapa → su log en el panel de mensajes."""
+        try:
+            chips = getattr(self, "stage_chips", []) or []
+        except (AttributeError, RuntimeError):
+            return False
+        if (event is not None and event.type() == QEvent.Type.MouseButtonPress
+                and watched in chips):
+            button = getattr(event, "button", lambda: None)()
+            if button == Qt.MouseButton.LeftButton:
+                self._on_stage_chip_clicked(chips.index(watched))
+                return True
+        return super().eventFilter(watched, event)
+
+    def _on_stage_chip_clicked(self, index):
+        """Clic manual en una ficha: muestra su log y toma el control del seguimiento."""
+        self.show_stage_detail(self.STAGE_DEFS[index]["key"])
+        if getattr(self, "_stages_follow", False):
+            self._stages_follow = False
+            self._sync_follow_button()
+
+    def stages_follow(self):
+        """True si el seguimiento automático de etapas está activo."""
+        return bool(getattr(self, "_stages_follow", False))
+
+    def set_stages_follow(self, enabled):
+        """Activar/desactivar el seguimiento: el panel sigue a la etapa en curso."""
+        self._stages_follow = bool(enabled)
+        self._sync_follow_button()
+        if self._stages_follow:
+            active = self._stage_active_index()
+            if active is None and self._stages_total_start is not None:
+                active = 0
+            if active is not None:
+                self.show_stage_detail(self.STAGE_DEFS[active]["key"])
+        elif getattr(self, "messages_mode", "live") == "stage":
+            self.show_live_messages()
+
+    def _sync_follow_button(self):
+        button = getattr(self, "stages_follow_btn", None)
+        if button is None:
+            return
+        following = self.stages_follow()
+        button.blockSignals(True)
+        button.setChecked(following)
+        button.blockSignals(False)
+        button.setText("● ETAPAS" if following else "ETAPAS")
+
+    def _follow_active_stage(self):
+        """Con seguimiento activo, mostrar el log de la etapa en curso."""
+        if not self.stages_follow() or self._stage_outcome is not None:
+            return
+        active = self._stage_active_index()
+        if active is None:
+            return
+        key = self.STAGE_DEFS[active]["key"]
+        if self.messages_stage != key or self.messages_mode != "stage":
+            self.show_stage_detail(key)
+
+    def _stage_line_state(self, index):
+        """Estado legible de una etapa: símbolo, etiqueta y tiempo acumulado."""
+        symbols = {"idle": "○ en espera", "active": "● en curso", "done": "✔ lista",
+                   "failed": "✖ error", "warn": "⚠ parcial"}
+        status = self._stage_status[index] if index < len(self._stage_status) else "idle"
+        return (f"{symbols.get(status, status)} · "
+                f"{self.format_duration(self._stage_elapsed(index, time.monotonic()))}")
+
+    def stage_detail_lines(self, key):
+        """Log conciso de una etapa para el panel de mensajes."""
+        order = [definition["key"] for definition in self.STAGE_DEFS]
+        label = dict((definition["key"], definition["label"]) for definition in self.STAGE_DEFS).get(key, key)
+        context = self._footer_context()
+        lines = [f"🔍 Detalle etapa: {label}"]
+        if all(value is None for value in (self._stages_total_start, self._query_started_wall)):
+            lines.append("Sin ejecución registrada en esta pestaña.")
+            info = self.STAGE_INFO.get(key)
+            if info:
+                lines.extend([info[1], info[2]])
+            return lines
+        lines.append(f"Operación: {self._execution_label(context)} | "
+                     f"{self._connection_summary(context)}")
+        if key in order:
+            lines.append(f"Estado: {self._stage_line_state(order.index(key))}")
+        if key == "connect":
+            account, mode = self._footer_account(context)
+            lines.append(f"Destino: {context.get('alias') or '—'} ({context.get('host') or '—'}) · "
+                         f"BD: {context.get('database') or '—'} · Cuenta: {account} ({mode})")
+        elif key == "execute":
+            query = (getattr(self, "_query_context", {}) or {}).get("query", "")
+            lines.append(f"Inicio: {self.format_wall(self._query_started_wall)}")
+            lines.append(f"Timeout: {(getattr(self, '_query_context', {}) or {}).get('timeout', '—')} s")
+            if query.strip():
+                lines.append(f"SQL: {query.strip()[:200]}")
+        elif key == "receive":
+            sets = getattr(self, "_result_sets", []) or []
+            rows = sum(len(preview.get("rows", [])) for preview in sets)
+            lines.append(f"Conjuntos: {len(sets)} · Filas visibles: {rows}")
+            stopped = getattr(self, "_results_stopped", "")
+            if stopped:
+                lines.append(f"Nota: {stopped[:300]}")
+                causa, accion = self.explain_error(stopped)
+                lines.append(f"Causa probable: {causa}")
+                lines.append(f"Acción sugerida: {accion}")
+            elif self.query_process is not None:
+                lines.append("Leyendo del servidor… mira Messages para el avance en vivo.")
+        elif key == "present":
+            sets = getattr(self, "_result_sets", []) or []
+            lines.append(f"Grillas: {len(sets)} · Pie: {self.footer_full_text().splitlines()[0][:160]}")
+        return lines
+
+    def show_stage_detail(self, key):
+        """Mostrar el log de una etapa donde hoy viven los mensajes del sistema."""
+        self.messages_mode = "stage"
+        self.messages_stage = key
+        self.messages_title_btn.setText("◀ MENSAJES SISTEMA")
+        self.app_messages_list.clear()
+        for line in self.stage_detail_lines(key):
+            item = QListWidgetItem(line)
+            item.setToolTip(line)
+            color = self.app_message_color(line)
+            if color is not None:
+                item.setForeground(QBrush(color))
+            self.app_messages_list.addItem(item)
+        self.app_messages_list.scrollToTop()
+
+    def show_live_messages(self):
+        """Volver a los mensajes en vivo (incluye lo llegado durante el detalle)."""
+        self.messages_mode = "live"
+        self.messages_stage = None
+        self.messages_title_btn.setText("MENSAJES SISTEMA")
+        self._rebuild_app_messages()
+
+    def _rebuild_app_messages(self):
+        """Reconstruir la lista desde el Log (límite de mensajes)."""
+        self.app_messages_list.clear()
+        if not hasattr(self, "messages_log"):
+            return
+        for raw in self.messages_log.toPlainText().splitlines()[-MAX_APP_MESSAGES:]:
+            text = raw.strip()
+            if not text:
+                continue
+            body = text[11:].strip() if text.startswith("[") and "]" in text[:12] else text
+            item = QListWidgetItem(text)
+            item.setToolTip(body)
+            color = self.app_message_color(body)
+            if color is not None:
+                item.setForeground(QBrush(color))
+            self.app_messages_list.addItem(item)
+        self.app_messages_list.scrollToBottom()
+
     def export_results(self, kind=None):
         """Export results"""
         if self.export_process is not None:
@@ -3994,6 +4235,8 @@ class QuerySessionTab(QWidget):
         messages_list = getattr(self, "app_messages_list", None)
         if messages_list is None:
             return
+        if getattr(self, "messages_mode", "live") == "stage":
+            return
         stamp = timestamp or datetime.now().strftime("%H:%M:%S")
         item = QListWidgetItem(f"[{stamp}] {message}")
         item.setToolTip(message)
@@ -4015,12 +4258,15 @@ class QuerySessionTab(QWidget):
             return QColor("#b26a00")
         if text.startswith("✅"):
             return QColor("#2e7d32")
-        if text.startswith(("⏳", "🔍", "📋", "⭐", "📁", "🗑️", "🔃", "🛡️", "📄", "🔗", "🖥️")):
+        if text.startswith(("⏳", "🔍", "📋", "⭐", "📁", "🗑️", "🔃", "🛡️", "📄", "🔗", "🖥️", "👤")):
             return QColor("#1565c0")
         return None
 
     def clear_app_messages(self):
         """Limpiar la lista de mensajes del aplicativo."""
+        if getattr(self, "messages_mode", "live") == "stage":
+            self.show_live_messages()
+            return
         if getattr(self, "app_messages_list", None) is not None:
             self.app_messages_list.clear()
             self.log_message("🗑️ Mensajes limpiados")
