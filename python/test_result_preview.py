@@ -186,6 +186,34 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("100 transiciones", result["stopped"])
         cursor.cancel.assert_called_once_with()
 
+    def test_fetch_reports_transition_count(self):
+        cursor = MagicMock()
+        cursor.description = [("id",)]
+        cursor.rowcount = -1
+        cursor.fetchone.return_value = None
+        cursor.messages = []
+        cursor.nextset.side_effect = [True] * 5 + [False]
+        seen = []
+        result = fetch_result_sets(cursor, set_limit=1000,
+                                   on_progress=lambda payload: seen.append(payload["transitions"]))
+        self.assertEqual(result["transitions"], 5)
+        self.assertEqual(result["stopped"], "")
+        self.assertEqual(len(result["result_sets"]), 6)
+        self.assertTrue(seen)
+        self.assertEqual(seen[-1], 5)
+
+    def test_execute_batches_accumulates_transitions(self):
+        cursor = MagicMock()
+        cursor.description = None
+        cursor.rowcount = 5
+        cursor.messages = []
+        cursor.nextset.side_effect = [True] * 3 + [False]
+        with patch("sql_executor.execute_query", return_value=(0, [])):
+            result = query_preview_worker.execute_preview_batches(
+                cursor, "SELECT 1", 1000, None, transitions_limit=200)
+        self.assertEqual(result["transitions"], 3)
+        self.assertEqual(result["stopped"], "")
+
     def test_custom_transition_limit_allows_more_sets(self):
         cursor = MagicMock()
         cursor.description = [("id",)]

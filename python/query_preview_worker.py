@@ -159,11 +159,13 @@ def execute_preview_batches(cursor, query, max_rows, on_progress, transitions_li
     batches = split_go_batches(query)
     if not batches:
         raise ValueError("Query vacío o contiene solo comentarios")
-    combined = {"result_sets": [], "messages": [], "affected_rows": 0, "stopped": ""}
+    combined = {"result_sets": [], "messages": [], "affected_rows": 0, "stopped": "",
+                "transitions": 0}
     sql_messages = []
     errors = 0
     total_bytes = 0
     total_cells = 0
+    total_transitions = 0
 
     for number, (start, end, batch) in enumerate(batches, 1):
         if number > 100:
@@ -183,6 +185,7 @@ def execute_preview_batches(cursor, query, max_rows, on_progress, transitions_li
                     "result_sets": combined["result_sets"] + current["result_sets"],
                     "messages": combined["messages"] + (sql_messages + current["messages"])[:100],
                     "affected_rows": combined["affected_rows"] + current["affected_rows"],
+                    "transitions": total_transitions + current.get("transitions", 0),
                     "stopped": f"Bloque {number}/{len(batches)} en curso.",
                 })
 
@@ -222,6 +225,8 @@ def execute_preview_batches(cursor, query, max_rows, on_progress, transitions_li
         combined["result_sets"].extend(current["result_sets"])
         sql_messages.extend(current["messages"][:max(0, 100 - len(sql_messages))])
         combined["affected_rows"] += current["affected_rows"]
+        total_transitions += current.get("transitions", 0)
+        combined["transitions"] = total_transitions
         total_bytes += sum(item.get("bytes", 0) for item in current["result_sets"])
         total_cells += sum(len(item["rows"]) * len(item["columns"])
                            for item in current["result_sets"])
@@ -236,6 +241,7 @@ def execute_preview_batches(cursor, query, max_rows, on_progress, transitions_li
                                "Consulte Messages para el detalle. " + combined["stopped"]).strip()
     combined["messages"].extend(sql_messages)
     combined["error_count"] = errors
+    combined["transitions"] = total_transitions
     return combined
 
 

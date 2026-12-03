@@ -227,7 +227,10 @@ def export_html_report(path, report, temporary=None):
         parts.append(_html_table(
             ["statement", "id", "operación", "objeto", "filas est.", "filas reales",
              "% lote", "avisos"], rows, "Plan de ejecución"))
-    parts.append("<h2>Mensajes</h2><pre>%s</pre>" % esc("\n".join(messages)))
+    tab_messages = str(report.get("messages_tab") or "")
+    if tab_messages.strip():
+        parts.append("<h2>Messages</h2><pre>%s</pre>" % esc(tab_messages))
+    parts.append("<h2>Log</h2><pre>%s</pre>" % esc("\n".join(messages)))
     parts.append("</body></html>")
     if temporary is None:
         descriptor, temporary = tempfile.mkstemp(dir=target.parent, suffix=".html")
