@@ -34,6 +34,7 @@ TAB_ATTRS = frozenset({
 
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
+    QGroupBox,
     QTabWidget, QSplitter, QListWidget, QListWidgetItem, QTextEdit, QPlainTextEdit,
     QTableWidget, QPushButton, QLineEdit, QLabel,
     QComboBox, QSpinBox, QCheckBox, QMessageBox, QDialog, QFrame,
@@ -5532,11 +5533,24 @@ class CloudSqlOpsApp(QMainWindow):
         
         return container
     
+    @staticmethod
+    def _settings_hint(text):
+        """Texto secundario gris para las secciones de configuración."""
+        hint = QLabel(text)
+        hint.setWordWrap(True)
+        hint.setStyleSheet("QLabel { color: #5f6368; font-size: 11px; }")
+        return hint
+
     def create_settings_tab(self):
         container = QWidget()
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.addWidget(QLabel("⚙️ CONFIGURACIÓN"))
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(12)
+        title = QLabel("⚙️ Configuración")
+        title.setStyleSheet("QLabel { font-size: 15px; font-weight: bold; }")
+        layout.addWidget(title)
+        layout.addWidget(self._settings_hint(
+            "Se aplican a nuevas ejecuciones después de Guardar."))
         saved = self.config.get("settings.query", {})
         try:
             self._saved_query_settings = validate_settings(saved)
@@ -5546,68 +5560,81 @@ class CloudSqlOpsApp(QMainWindow):
                 f"❌ {message} Se usan limites protectores; revisa Configuracion."))
         for tab in self.all_session_tabs():
             tab.update_query_policy_label()
-        layout.addWidget(QLabel("Resultados y proteccion del equipo"))
-        perf_layout = QVBoxLayout()
+
+        preview_group = QGroupBox("Vista previa y ejecución")
+        preview_form = QFormLayout(preview_group)
         self.limit_rows_check = QCheckBox("Limitar registros (desmarcado = sin limite de filas)")
-        self.limit_disk_check = QCheckBox("Limitar espacio de captura en disco")
-        self.ram_limit_check = QCheckBox("Limitar RAM del sistema (%)")
-        for control, key in ((self.limit_rows_check, "limit_rows"),
-                             (self.limit_disk_check, "limit_disk"),
-                             (self.ram_limit_check, "ram_enabled")):
-            control.setChecked(self._saved_query_settings[key])
-            perf_layout.addWidget(control)
-        timeout_layout = QHBoxLayout()
-        timeout_layout.addWidget(QLabel("Query Timeout:"))
+        self.limit_rows_check.setChecked(self._saved_query_settings["limit_rows"])
+        self.disk_rows_spin = QSpinBox()
+        self.disk_rows_spin.setRange(1, 2_000_000_000)
+        self.disk_rows_spin.setValue(self._saved_query_settings["rows"])
+        self.disk_rows_spin.setToolTip("Filas por resultado en vista previa")
+        preview_form.addRow(self.limit_rows_check, self.disk_rows_spin)
+        timeout_row = QHBoxLayout()
+        timeout_row.setContentsMargins(0, 0, 0, 0)
         self.timeout_spin = QSpinBox()
         self.timeout_unit = QComboBox()
         self.timeout_unit.addItem("Segundos", 1)
         self.timeout_unit.addItem("Minutos", 60)
         self.timeout_unit.addItem("Horas", 3600)
         self.timeout_unit.setToolTip("Unidad del tiempo de espera (máximo 24 horas)")
-        timeout_layout.addWidget(self.timeout_spin)
-        timeout_layout.addWidget(self.timeout_unit)
+        timeout_row.addWidget(self.timeout_spin, 1)
+        timeout_row.addWidget(self.timeout_unit, 0)
         self._timeout_factor = 1
         self._set_timeout_controls(self._saved_query_settings["timeout"])
         self.timeout_unit.currentIndexChanged.connect(self._convert_timeout_unit)
-        perf_layout.addLayout(timeout_layout)
-        for name, attribute, minimum, maximum, key in (
-            ("Captura: limite MiB", "disk_size_spin", 16, 1_048_576, "disk_mib"),
-            ("Limite de registros por resultado", "disk_rows_spin", 1, 2_000_000_000, "rows"),
-            ("RAM sistema: umbral %", "ram_percent_spin", 10, 95, "ram_percent"),
-            ("Captura: timeout segundos", "disk_timeout_spin", 30, 86400, "disk_timeout"),
-            ("Transiciones: máximo por batch", "transitions_spin", 10, 2000, "max_transitions"),
-        ):
-            line = QHBoxLayout()
-            line.addWidget(QLabel(name))
-            control = QSpinBox()
-            control.setRange(minimum, maximum)
-            control.setValue(self._saved_query_settings[key])
-            setattr(self, attribute, control)
-            line.addWidget(control)
-            perf_layout.addLayout(line)
-        layout.addLayout(perf_layout)
+        preview_form.addRow(QLabel("Query Timeout:"), timeout_row)
+        self.transitions_spin = QSpinBox()
+        self.transitions_spin.setRange(10, 2000)
+        self.transitions_spin.setValue(self._saved_query_settings["max_transitions"])
+        self.transitions_spin.setToolTip("Saltos máximos entre resultados por batch")
+        preview_form.addRow(QLabel("Transiciones: máximo por batch"), self.transitions_spin)
+        preview_group.setLayout(preview_form)
+        layout.addWidget(preview_group)
+
+        disk_group = QGroupBox("Captura a disco y recursos")
+        disk_form = QFormLayout(disk_group)
+        self.limit_disk_check = QCheckBox("Limitar espacio de captura en disco")
+        self.limit_disk_check.setChecked(self._saved_query_settings["limit_disk"])
+        self.disk_size_spin = QSpinBox()
+        self.disk_size_spin.setRange(16, 1_048_576)
+        self.disk_size_spin.setValue(self._saved_query_settings["disk_mib"])
+        self.disk_size_spin.setToolTip("Tope de la captura en disco (MiB)")
+        disk_form.addRow(self.limit_disk_check, self.disk_size_spin)
+        self.ram_limit_check = QCheckBox("Limitar RAM del sistema (%)")
+        self.ram_limit_check.setChecked(self._saved_query_settings["ram_enabled"])
+        self.ram_percent_spin = QSpinBox()
+        self.ram_percent_spin.setRange(10, 95)
+        self.ram_percent_spin.setValue(self._saved_query_settings["ram_percent"])
+        self.ram_percent_spin.setToolTip("Umbral de RAM del sistema (recomendado 80%)")
+        disk_form.addRow(self.ram_limit_check, self.ram_percent_spin)
+        self.disk_timeout_spin = QSpinBox()
+        self.disk_timeout_spin.setRange(30, 86400)
+        self.disk_timeout_spin.setValue(self._saved_query_settings["disk_timeout"])
+        self.disk_timeout_spin.setToolTip("Tiempo máximo de una captura a disco (segundos)")
+        disk_form.addRow(QLabel("Captura: timeout segundos"), self.disk_timeout_spin)
+        disk_group.setLayout(disk_form)
+        layout.addWidget(disk_group)
+        layout.addWidget(self._settings_hint(
+            "Sin limite / mas de 1.000 filas / control RAM: Run usa disco desde el inicio "
+            "para SELECT independientes, con paginas configurables (500 filas por defecto).\n"
+            "RAM = uso activo + cableado + comprimido del sistema en macOS. "
+            "Si el umbral persiste aun usando disco, se cancela.\n"
+            f"Las capturas automaticas permanecen en {CAPTURES_DIRECTORY}, sin cifrar. "
+            "Auditoria y protecciones internas permanecen activas; resultados sin cache."))
         for check, spin in ((self.limit_rows_check, self.disk_rows_spin),
                             (self.limit_disk_check, self.disk_size_spin),
                             (self.ram_limit_check, self.ram_percent_spin)):
             spin.setEnabled(check.isChecked())
             check.toggled.connect(spin.setEnabled)
-        note = QLabel(
-            "Sin limite / mas de 1.000 filas / control RAM: Run usa disco desde el inicio "
-            "para SELECT independientes, con paginas configurables (500 filas por defecto).\n"
-            "RAM = uso activo + cableado + comprimido del sistema en macOS. "
-            "90% deja poco margen; recomendado 80%.\n"
-            "Si el umbral persiste aun usando disco, se cancela. Siempre quedan activos "
-            "el vigilante del proceso, la reserva de disco y los limites de cada pagina.\n"
-            f"Las capturas automaticas permanecen en {CAPTURES_DIRECTORY}, sin cifrar. "
-            "No se eliminan al limpiar resultados.\n"
-            "Los ajustes se aplican a nuevas ejecuciones despues de Guardar. "
-            "Auditoria y protecciones internas permanecen activas; resultados sin cache.")
-        note.setWordWrap(True)
-        layout.addWidget(note)
+
+        files_group = QGroupBox("Archivos y mantenimiento")
+        files_layout = QVBoxLayout(files_group)
         self.clean_captures_btn = QPushButton("Limpiar archivos de captures...")
         self.clean_captures_btn.clicked.connect(self.clean_capture_files)
-        layout.addWidget(self.clean_captures_btn)
-        layout.addWidget(QLabel("🧹 Mantenimiento de datos (cada sección pide confirmación)"))
+        files_layout.addWidget(self.clean_captures_btn)
+        files_layout.addWidget(self._settings_hint(
+            "Cada acción pide confirmación y se bloquea con operaciones en curso."))
         for label_text, name, button_text, tooltip, slot in (
             ("Colecciones: volver a una sola limpia", "reset_collections_btn",
              "🗑️ Restablecer", "Eliminar todas las colecciones y crear una nueva desde cero",
@@ -5629,7 +5656,9 @@ class CloudSqlOpsApp(QMainWindow):
             button.setToolTip(tooltip)
             button.clicked.connect(lambda checked=False, slot=slot: slot())
             row.addWidget(button)
-            layout.addLayout(row)
+            files_layout.addLayout(row)
+        files_group.setLayout(files_layout)
+        layout.addWidget(files_group)
         self.settings_status = QLabel("")
         self.settings_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
         layout.addWidget(self.settings_status)
@@ -5638,7 +5667,7 @@ class CloudSqlOpsApp(QMainWindow):
         save_btn.clicked.connect(self.save_settings)
         save_btn.setStyleSheet("QPushButton { background-color: #4CAF50; color: white; padding: 10px; border-radius: 4px; font-weight: bold; }")
         layout.addWidget(save_btn)
-        
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(container)
