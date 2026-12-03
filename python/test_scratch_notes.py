@@ -47,18 +47,46 @@ class ScratchNotesTests(unittest.TestCase):
     def test_starts_collapsed_as_button(self):
         self.assertFalse(self.window.notes_edit.isVisible())
         self.assertFalse(self.window.notes_clear_btn.isVisible())
-        self.assertEqual(self.window.notes_toggle_btn.text(), "📝 Notas ▼")
+        self.assertFalse(self.window.notes_search_bar.isVisible())
+        self.assertEqual(self.window.notes_toggle_btn.text(), "📝 Notas ▲")
 
     def test_toggle_expands_and_collapses(self):
         self.window.notes_toggle_btn.click()
         self.qt_app.processEvents()
         self.assertTrue(self.window.notes_edit.isVisible())
         self.assertTrue(self.window.notes_clear_btn.isVisible())
-        self.assertEqual(self.window.notes_toggle_btn.text(), "📝 Notas ▲")
+        # Igual que el editor SQL: la búsqueda arranca oculta hasta Ctrl+F.
+        self.assertFalse(self.window.notes_search_bar.isVisible())
+        self.assertEqual(self.window.notes_toggle_btn.text(), "📝 Notas ▼")
         self.window.notes_toggle_btn.click()
         self.qt_app.processEvents()
         self.assertFalse(self.window.notes_edit.isVisible())
-        self.assertEqual(self.window.notes_toggle_btn.text(), "📝 Notas ▼")
+        self.assertFalse(self.window.notes_search_bar.isVisible())
+        self.assertEqual(self.window.notes_toggle_btn.text(), "📝 Notas ▲")
+
+    def test_search_bar_hidden_until_ctrl_f(self):
+        self.window.notes_toggle_btn.click()
+        self.qt_app.processEvents()
+        self.assertFalse(self.window.notes_search_bar.isVisible())
+        self.assertTrue(self.window.notes_replace_row.isHidden())
+        self.window.open_notes_search()
+        self.qt_app.processEvents()
+        self.assertTrue(self.window.notes_search_bar.isVisible())
+        self.assertTrue(self.window.notes_replace_row.isHidden())
+        self.assertEqual(self.window.notes_replace_toggle_btn.text(), ">")
+        self.window.close_notes_search()
+        self.qt_app.processEvents()
+        self.assertFalse(self.window.notes_search_bar.isVisible())
+
+    def test_replace_toggle_expands_second_row(self):
+        self.window.notes_toggle_btn.click()
+        self.window.open_notes_search()
+        self.window.notes_replace_toggle_btn.click()
+        self.assertFalse(self.window.notes_replace_row.isHidden())
+        self.assertEqual(self.window.notes_replace_toggle_btn.text(), "∨")
+        self.window.notes_replace_toggle_btn.click()
+        self.assertTrue(self.window.notes_replace_row.isHidden())
+        self.assertEqual(self.window.notes_replace_toggle_btn.text(), ">")
 
     def test_holds_huge_sql_verbatim(self):
         big_sql = "".join(f"SELECT * FROM T{i:05d}; -- relleno {i}\n" for i in range(3000))
@@ -87,6 +115,30 @@ class ScratchNotesTests(unittest.TestCase):
         self.window.notes_edit.setPlainText("borrador")
         self.assertEqual(tab.query_editor.toPlainText(), "")
         self.assertEqual(tab._dirty_files, [])
+
+    def test_find_in_notes_selects_match(self):
+        self.window.notes_toggle_btn.click()
+        self.window.notes_edit.setPlainText("alpha beta alpha")
+        self.window.notes_find_input.setText("beta")
+        self.assertTrue(self.window.find_in_notes())
+        self.assertEqual(self.window.notes_edit.textCursor().selectedText(), "beta")
+        self.assertEqual(self.window.notes_find_status.text(), "Coincidencia")
+
+    def test_find_in_notes_no_match(self):
+        self.window.notes_toggle_btn.click()
+        self.window.notes_edit.setPlainText("alpha beta")
+        self.window.notes_find_input.setText("zzz")
+        self.assertFalse(self.window.find_in_notes())
+        self.assertEqual(self.window.notes_find_status.text(), "Sin coincidencias")
+
+    def test_replace_all_in_notes(self):
+        self.window.notes_toggle_btn.click()
+        self.window.notes_edit.setPlainText("foo foo foo")
+        self.window.notes_find_input.setText("foo")
+        self.window.notes_replace_input.setText("bar")
+        self.window.replace_all_in_notes()
+        self.assertEqual(self.window.notes_edit.toPlainText(), "bar bar bar")
+        self.assertEqual(self.window.notes_find_status.text(), "3 reemplazo(s)")
 
 
 if __name__ == "__main__":

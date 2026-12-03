@@ -45,7 +45,7 @@ from PyQt6.QtCore import (
     Qt, QTimer, pyqtSignal, QThread, QObject, QSize, QUrl,
     QAbstractTableModel, QModelIndex, QProcess, QEvent
 )
-from PyQt6.QtGui import QFont, QColor, QBrush, QIcon, QPixmap, QTextCursor, QActionGroup, QKeySequence, QShortcut, QDesktopServices, QTextOption
+from PyQt6.QtGui import QFont, QColor, QBrush, QIcon, QPixmap, QTextCursor, QActionGroup, QKeySequence, QShortcut, QDesktopServices, QTextDocument, QTextOption
 
 # Suprimir logs INFO de azure-identity y sql_executor
 logging.getLogger('azure.identity').setLevel(logging.WARNING)
@@ -4653,7 +4653,7 @@ class CloudSqlOpsApp(QMainWindow):
         # ===== BLOC DE NOTAS TEMPORAL (debajo de S2, colapsable) =====
         notes_heading = QHBoxLayout()
         notes_heading.setContentsMargins(0, 0, 0, 0)
-        self.notes_toggle_btn = QPushButton("📝 Notas ▼")
+        self.notes_toggle_btn = QPushButton("📝 Notas ▲")
         self.notes_toggle_btn.setToolTip("Mostrar / ocultar el bloc de notas temporal (no se guarda en disco)")
         self.notes_toggle_btn.clicked.connect(self.toggle_notes_panel)
         notes_heading.addWidget(self.notes_toggle_btn, 1)
@@ -4670,6 +4670,77 @@ class CloudSqlOpsApp(QMainWindow):
         self.notes_edit.setWordWrapMode(QTextOption.WrapMode.NoWrap)
         self.notes_edit.setVisible(False)
         middle_layout.addWidget(self.notes_edit, 1)
+        # ===== BARRA BUSCAR / REEMPLAZAR DENTRO DE LA NOTA (igual que editor SQL) =====
+        self.notes_search_bar = QWidget()
+        notes_search_layout = QVBoxLayout(self.notes_search_bar)
+        notes_search_layout.setContentsMargins(0, 0, 0, 0)
+        notes_search_layout.setSpacing(0)
+        notes_find_row = QWidget()
+        notes_find_layout = QHBoxLayout(notes_find_row)
+        notes_find_layout.setContentsMargins(4, 2, 4, 2)
+        notes_find_layout.setSpacing(4)
+        self.notes_replace_toggle_btn = QToolButton()
+        self.notes_replace_toggle_btn.setText(">")
+        self.notes_replace_toggle_btn.setToolTip("Mostrar reemplazar")
+        self.notes_replace_toggle_btn.clicked.connect(self.toggle_notes_replace_row)
+        notes_find_layout.addWidget(self.notes_replace_toggle_btn)
+        self.notes_find_input = QLineEdit()
+        self.notes_find_input.setPlaceholderText("🔍 Buscar en notas... (Ctrl+F)")
+        self.notes_find_input.setClearButtonEnabled(True)
+        self.notes_find_input.setToolTip("Texto a buscar dentro del bloc de notas")
+        notes_find_layout.addWidget(self.notes_find_input, 1)
+        self.notes_find_status = QLabel()
+        notes_find_layout.addWidget(self.notes_find_status)
+        self.notes_find_prev_btn = QToolButton()
+        self.notes_find_prev_btn.setText("↑")
+        self.notes_find_prev_btn.setToolTip("Anterior (Shift+Enter)")
+        self.notes_find_prev_btn.clicked.connect(lambda checked=False: self.find_in_notes(True))
+        notes_find_layout.addWidget(self.notes_find_prev_btn)
+        self.notes_find_next_btn = QToolButton()
+        self.notes_find_next_btn.setText("↓")
+        self.notes_find_next_btn.setToolTip("Siguiente (Enter)")
+        self.notes_find_next_btn.clicked.connect(lambda checked=False: self.find_in_notes())
+        notes_find_layout.addWidget(self.notes_find_next_btn)
+        self.notes_find_close_btn = QToolButton()
+        self.notes_find_close_btn.setText("×")
+        self.notes_find_close_btn.setToolTip("Cerrar búsqueda (Esc)")
+        self.notes_find_close_btn.clicked.connect(lambda checked=False: self.close_notes_search())
+        notes_find_layout.addWidget(self.notes_find_close_btn)
+        notes_search_layout.addWidget(notes_find_row)
+        self.notes_replace_row = QWidget()
+        notes_replace_layout = QHBoxLayout(self.notes_replace_row)
+        notes_replace_layout.setContentsMargins(4, 2, 4, 2)
+        notes_replace_layout.setSpacing(4)
+        notes_replace_layout.addWidget(QLabel("Reemplazar:"))
+        self.notes_replace_input = QLineEdit()
+        self.notes_replace_input.setPlaceholderText("Reemplazo...")
+        self.notes_replace_input.setClearButtonEnabled(True)
+        self.notes_replace_input.setToolTip("Texto de reemplazo")
+        notes_replace_layout.addWidget(self.notes_replace_input, 1)
+        self.notes_replace_btn = QPushButton("Reemplazar")
+        self.notes_replace_btn.setToolTip("Reemplaza la coincidencia actual y pasa a la siguiente")
+        self.notes_replace_btn.clicked.connect(self.replace_current_in_notes)
+        notes_replace_layout.addWidget(self.notes_replace_btn)
+        self.notes_replace_all_btn = QPushButton("Todo")
+        self.notes_replace_all_btn.setToolTip("Reemplaza todas las coincidencias")
+        self.notes_replace_all_btn.clicked.connect(self.replace_all_in_notes)
+        notes_replace_layout.addWidget(self.notes_replace_all_btn)
+        notes_search_layout.addWidget(self.notes_replace_row)
+        self.notes_replace_row.hide()
+        self.notes_search_bar.setVisible(False)
+        middle_layout.addWidget(self.notes_search_bar)
+        self.notes_find_timer = QTimer(self)
+        self.notes_find_timer.setSingleShot(True)
+        self.notes_find_timer.setInterval(200)
+        self.notes_find_timer.timeout.connect(lambda: self.find_in_notes(False))
+        self.notes_find_input.textChanged.connect(lambda _text: self.notes_find_timer.start())
+        self.notes_find_input.returnPressed.connect(lambda: self.find_in_notes(False))
+        self.notes_replace_input.returnPressed.connect(self.replace_current_in_notes)
+        self.notes_edit.textChanged.connect(self.refresh_notes_search_status)
+        bind_shortcut(self.notes_edit, QKeySequence.StandardKey.Find, self.open_notes_search)
+        bind_shortcut(self.notes_search_bar, QKeySequence.StandardKey.Find, self.open_notes_search)
+        bind_shortcut(self.notes_find_input, "Shift+Return", lambda: self.find_in_notes(True))
+        bind_shortcut(self.notes_search_bar, "Esc", self.close_notes_search)
 
         self._projects_panel = left_panel
         self._database_panel = middle_panel
@@ -5476,13 +5547,111 @@ class CloudSqlOpsApp(QMainWindow):
         visible = not self.notes_edit.isVisible()
         self.notes_edit.setVisible(visible)
         self.notes_clear_btn.setVisible(visible)
-        self.notes_toggle_btn.setText("📝 Notas ▲" if visible else "📝 Notas ▼")
+        if not visible:
+            self.notes_search_bar.setVisible(False)
+            self.notes_find_timer.stop()
+        self.notes_toggle_btn.setText("📝 Notas ▼" if visible else "📝 Notas ▲")
         if visible:
             self.notes_edit.setFocus()
+
+    def open_notes_search(self):
+        """Mostrar la barra de búsqueda de notas (Ctrl+F), como el editor SQL."""
+        if not self.notes_edit.isVisible():
+            self.toggle_notes_panel()
+        self.notes_search_bar.show()
+        selection = self.notes_edit.textCursor().selectedText()
+        if selection and len(selection) <= 256 and "\u2029" not in selection:
+            self.notes_find_input.setText(selection)
+        self.notes_find_input.setFocus()
+        self.notes_find_input.selectAll()
+
+    def close_notes_search(self):
+        """Ocultar la barra de búsqueda de notas y volver al texto (Esc)."""
+        self.notes_find_timer.stop()
+        self.notes_search_bar.hide()
+        self.notes_edit.setFocus()
+
+    def toggle_notes_replace_row(self):
+        """Desplegar o plegar la fila de reemplazar, igual que el editor SQL."""
+        if self.notes_replace_row.isHidden():
+            self.notes_replace_row.show()
+            self.notes_replace_toggle_btn.setText("∨")
+            self.notes_replace_toggle_btn.setToolTip("Ocultar reemplazar")
+            self.notes_replace_input.setFocus()
+        else:
+            self.notes_replace_row.hide()
+            self.notes_replace_toggle_btn.setText(">")
+            self.notes_replace_toggle_btn.setToolTip("Mostrar reemplazar")
 
     def clear_notes(self):
         """Vaciar el bloc de notas (solo memoria, nada que guardar)."""
         self.notes_edit.clear()
+
+    def find_in_notes(self, backwards=False):
+        """Buscar texto dentro del bloc de notas, con vuelta al inicio/fin."""
+        self.notes_find_timer.stop()
+        text = self.notes_find_input.text()
+        if not text:
+            self.notes_find_status.setText("")
+            return False
+        flags = (QTextDocument.FindFlag.FindBackward if backwards
+                 else QTextDocument.FindFlag(0))
+        cursor = self.notes_edit.textCursor()
+        start = cursor.selectionStart() if backwards else cursor.selectionEnd()
+        found = self.notes_edit.document().find(text, start, flags)
+        if found.isNull():
+            boundary = (self.notes_edit.document().characterCount() - 1
+                        if backwards else 0)
+            found = self.notes_edit.document().find(text, boundary, flags)
+        if found.isNull():
+            self.notes_find_status.setText("Sin coincidencias")
+            return False
+        self.notes_edit.setTextCursor(found)
+        self.notes_edit.ensureCursorVisible()
+        self.notes_find_status.setText("Coincidencia")
+        return True
+
+    def refresh_notes_search_status(self):
+        """Actualiza Coincidencia/Sin coincidencias al editar, sin mover el cursor."""
+        if self.notes_search_bar.isHidden() or not self.notes_find_input.text():
+            return
+        found = self.notes_edit.document().find(self.notes_find_input.text(), 0)
+        self.notes_find_status.setText(
+            "Coincidencia" if not found.isNull() else "Sin coincidencias")
+
+    def replace_current_in_notes(self):
+        """Reemplaza la coincidencia actual de la nota y avanza a la siguiente."""
+        text = self.notes_find_input.text()
+        if not text:
+            self.notes_find_status.setText("Escribe el texto a buscar")
+            return
+        cursor = self.notes_edit.textCursor()
+        if cursor.hasSelection() and cursor.selectedText() == text:
+            cursor.insertText(self.notes_replace_input.text() or "")
+            self.notes_edit.setTextCursor(cursor)
+        self.find_in_notes(False)
+
+    def replace_all_in_notes(self):
+        """Reemplaza todas las coincidencias de la nota e informa el conteo."""
+        text = self.notes_find_input.text()
+        if not text:
+            self.notes_find_status.setText("Escribe el texto a buscar")
+            return
+        replacement = self.notes_replace_input.text() or ""
+        cursor = QTextCursor(self.notes_edit.document())
+        cursor.beginEditBlock()
+        count = 0
+        try:
+            found = self.notes_edit.document().find(text, 0)
+            while not found.isNull():
+                found.insertText(replacement)
+                count += 1
+                found = self.notes_edit.document().find(text, found.position())
+        finally:
+            cursor.endEditBlock()
+        self.notes_edit.ensureCursorVisible()
+        self.notes_find_status.setText(
+            f"{count} reemplazo(s)" if count else "Sin coincidencias")
 
     def set_database_visible(self, visible):
         """Mostrar / ocultar el panel de base de datos (S2)."""
