@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 import query_preview_worker
 from result_preview import (
     MAX_BYTES, MAX_CELL_CHARS, MAX_CELLS, MAX_COLUMNS, MAX_ROWS,
-    TEXT_SIZE, display_value, fetch_preview,
+    TEXT_SIZE, display_value, fetch_preview, fetch_result_sets,
 )
 
 
@@ -174,6 +174,28 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(result["result_sets"][0]["rows"], [["1"]])
         self.assertFalse(result["result_sets"][0]["truncated"])
         self.assertIn("late failure", "\n".join(result["messages"]))
+
+    def test_transition_limit_stops_long_batches(self):
+        cursor = MagicMock()
+        cursor.description = [("id",)]
+        cursor.rowcount = -1
+        cursor.fetchone.return_value = None
+        cursor.messages = []
+        cursor.nextset.side_effect = [True] * 150 + [False]
+        result = fetch_result_sets(cursor, set_limit=1000)
+        self.assertIn("100 transiciones", result["stopped"])
+        cursor.cancel.assert_called_once_with()
+
+    def test_custom_transition_limit_allows_more_sets(self):
+        cursor = MagicMock()
+        cursor.description = [("id",)]
+        cursor.rowcount = -1
+        cursor.fetchone.return_value = None
+        cursor.messages = []
+        cursor.nextset.side_effect = [True] * 150 + [False]
+        result = fetch_result_sets(cursor, set_limit=1000, transitions_limit=200)
+        self.assertEqual(result["stopped"], "")
+        self.assertEqual(len(result["result_sets"]), 151)
 
     def test_global_result_limit_stops_before_next_block(self):
         cursor = MagicMock()

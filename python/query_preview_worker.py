@@ -152,7 +152,7 @@ def tag_block_result_sets(result_sets, number, total, batch, base_start):
     return result_sets
 
 
-def execute_preview_batches(cursor, query, max_rows, on_progress):
+def execute_preview_batches(cursor, query, max_rows, on_progress, transitions_limit=100):
     import pyodbc
     import sql_executor
 
@@ -197,7 +197,8 @@ def execute_preview_batches(cursor, query, max_rows, on_progress):
             current = fetch_result_sets(
                 cursor, messages[:100], progress, single_select, max_rows,
                 byte_limit=MAX_BYTES - total_bytes, cell_limit=MAX_CELLS - total_cells,
-                set_limit=MAX_RESULT_SETS - len(combined["result_sets"]))
+                set_limit=MAX_RESULT_SETS - len(combined["result_sets"]),
+                transitions_limit=transitions_limit)
         except pyodbc.Error as error:
             errors += 1
             current = latest or {"result_sets": [], "messages": [], "affected_rows": 0}
@@ -310,6 +311,9 @@ def execute_preview(request: dict, on_progress=None, on_stage=None) -> dict:
     preview_rows = request.get("preview_rows", 1000)
     if type(preview_rows) is not int or not 1 <= preview_rows <= 1000:
         raise ValueError("Limite de vista previa no valido.")
+    transitions_limit = request.get("max_transitions", 100)
+    if type(transitions_limit) is not int or not 10 <= transitions_limit <= 2000:
+        raise ValueError("Limite de transiciones no valido.")
     if request["alias"] == "LOCAL-Dev":
         if request.get("operation") == "analysis":
             names, warnings = referenced_tables(request["query"])
@@ -431,7 +435,8 @@ def execute_preview(request: dict, on_progress=None, on_stage=None) -> dict:
                                    request["disk_rows"], on_progress or (lambda event: None),
                                    request.get("ram_percent", 0), text_size=size_row[0])
         return execute_preview_batches(cursor, request["query"],
-                                       request.get("preview_rows", 1000), on_progress)
+                                       request.get("preview_rows", 1000), on_progress,
+                                       transitions_limit)
 
 
 def clean_worker_stderr(text):

@@ -38,6 +38,10 @@ class QueryUITests(unittest.TestCase):
             replacement.start()
             self.addCleanup(replacement.stop)
         app_module.ConfigManager.return_value.get.return_value = {}
+        config_home = tempfile.TemporaryDirectory()
+        self.addCleanup(config_home.cleanup)
+        app_module.ConfigManager.return_value.config_file = os.path.join(
+            config_home.name, "config.json")
         self.window = app_module.CloudSqlOpsApp()
         self.window.current_connection = {
             "alias": "LOCAL-Dev", "host": "localhost", "database": "test", "env": "Dev"
@@ -817,6 +821,12 @@ class QueryUITests(unittest.TestCase):
         self.assertEqual(self.window.results_model.rows, [["1"]])
         self.assertIn("12345678", self.window.results_notice.text())
         self.assertEqual(self.window.audit.log_query_execution.call_args.kwargs["query"], count_sql)
+
+    def test_run_passes_transition_limit_to_worker(self):
+        self.window._saved_query_settings["max_transitions"] = 500
+        with patch.object(self.window.active_tab(), "start_sql_task") as start:
+            self.window.execute_query()
+        self.assertEqual(start.call_args.args[0]["max_transitions"], 500)
 
     def test_invalid_count_does_not_start_process(self):
         self.load_two_results()

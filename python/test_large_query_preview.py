@@ -96,9 +96,16 @@ class LargeQueryTests(unittest.TestCase):
     def test_invalid_settings_are_rejected(self):
         for key, value in (("rows", 0), ("rows", True), ("ram_percent", 100),
                            ("ram_percent", 9), ("limit_rows", "no"),
-                           ("timeout", -1), ("disk_mib", 0)):
+                           ("timeout", -1), ("disk_mib", 0),
+                           ("max_transitions", 9), ("max_transitions", 2001),
+                           ("max_transitions", "cien")):
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 validate_settings(dict(DEFAULTS, **{key: value}))
+
+    def test_transition_limit_defaults_to_500(self):
+        self.assertEqual(DEFAULTS["max_transitions"], 500)
+        self.assertEqual(validate_settings({})["max_transitions"], 500)
+        self.assertEqual(validate_settings({"max_transitions": 100})["max_transitions"], 100)
 
     def test_mac_ram_measurement_and_pressure_sampling(self):
         stats = ("Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"

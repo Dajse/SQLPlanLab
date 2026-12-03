@@ -39,6 +39,10 @@ class StageBarTests(unittest.TestCase):
             replacement.start()
             self.addCleanup(replacement.stop)
         app_module.ConfigManager.return_value.get.return_value = {}
+        config_home = tempfile.TemporaryDirectory()
+        self.addCleanup(config_home.cleanup)
+        app_module.ConfigManager.return_value.config_file = os.path.join(
+            config_home.name, "config.json")
         self.window = app_module.CloudSqlOpsApp()
         self.window.current_connection = {
             "alias": "LOCAL-Dev", "host": "localhost", "database": "test", "env": "Dev"
@@ -84,9 +88,10 @@ class StageBarTests(unittest.TestCase):
 
         def collect(item):
             widget = item.widget()
-            if isinstance(widget, app_module.QLabel):
-                if widget.text() in ("ETAPAS", "MENSAJES SISTEMA", "EJECUCIONES"):
-                    order.append(widget.text())
+            if isinstance(widget, (app_module.QLabel, app_module.QPushButton)):
+                text = widget.text().lstrip("●◀ ").strip()
+                if text in ("ETAPAS", "MENSAJES SISTEMA", "EJECUCIONES"):
+                    order.append(text)
             nested = item.layout()
             if nested is not None:
                 for row in range(nested.count()):
