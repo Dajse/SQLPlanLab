@@ -85,7 +85,7 @@ def fetch_preview(cursor, byte_limit: int = MAX_BYTES, cell_limit: int = MAX_CEL
 
 def fetch_result_sets(cursor, initial_messages=(), on_progress=None, single_select=False,
                       max_rows=MAX_ROWS, byte_limit=MAX_BYTES, cell_limit=MAX_CELLS,
-                      set_limit=MAX_RESULT_SETS) -> dict:
+                      set_limit=MAX_RESULT_SETS, transitions_limit=100) -> dict:
     result_sets = []
     messages = [str(message)[:1024] for message in list(initial_messages)[:100]]
     affected_rows = 0
@@ -142,8 +142,9 @@ def fetch_result_sets(cursor, initial_messages=(), on_progress=None, single_sele
         if not cursor.nextset():
             break
         transitions += 1
-        if transitions > 100:
-            stopped = "Limite de 100 transiciones entre resultados; batch interrumpido."
+        if transitions > transitions_limit:
+            stopped = (f"Limite de {transitions_limit} transiciones entre resultados; "
+                       "batch interrumpido.")
             cursor.cancel()
             break
     return {

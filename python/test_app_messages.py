@@ -50,6 +50,10 @@ class AppMessagesPanelTests(unittest.TestCase):
             replacement.start()
             cls.addClassCleanup(replacement.stop)
         app_module.ConfigManager.return_value.get.return_value = {}
+        cls.config_home = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.config_home.cleanup)
+        app_module.ConfigManager.return_value.config_file = os.path.join(
+            cls.config_home.name, "config.json")
         cls.window = app_module.CloudSqlOpsApp()
         cls.window.current_connection = {
             "alias": "LOCAL-Dev", "host": "localhost", "database": "test", "env": "Dev"

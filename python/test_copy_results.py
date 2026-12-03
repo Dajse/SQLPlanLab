@@ -37,6 +37,10 @@ class CopyResultsTests(unittest.TestCase):
             replacement.start()
             self.addCleanup(replacement.stop)
         app_module.ConfigManager.return_value.get.return_value = {}
+        config_home = tempfile.TemporaryDirectory()
+        self.addCleanup(config_home.cleanup)
+        app_module.ConfigManager.return_value.config_file = os.path.join(
+            config_home.name, "config.json")
         self.window = app_module.CloudSqlOpsApp()
         self.window.results_model.replace(
             ["id", "name", "city"],

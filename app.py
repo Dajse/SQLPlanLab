@@ -1112,8 +1112,11 @@ class DatabaseTreeWidget(QTreeWidget):
         payload = dict(self.current_connection, **request, operation="metadata", timeout=30)
 
         def started():
-            process.write(json.dumps(payload).encode("utf-8"))
-            process.closeWriteChannel()
+            try:
+                process.write(json.dumps(payload).encode("utf-8"))
+                process.closeWriteChannel()
+            except RuntimeError:
+                return
 
         def read_output():
             chunk = bytes(process.readAllStandardOutput())
@@ -1352,6 +1355,45 @@ class QuerySessionTab(QWidget):
     def is_reusable(self):
         """Una pestaña se reutiliza si no ejecuta nada ni fue modificada."""
         return not self.is_busy() and not self.is_modified()
+
+    WORKER_ATTRS = ("query_process", "page_process", "export_process",
+                    "history_process", "editor_process", "cleanup_process")
+
+    def shutdown_workers(self):
+        """Detener workers vivos antes de destruir la pestaña.
+
+        Destruir un tab con un QProcess en curso provoca slots sobre objetos
+        ya borrados y PyQt6 lo convierte en abort. Se mata primero (su
+        `finished` corre con la pestaña aún viva) y luego se libera la ref.
+        """
+        for attribute in self.WORKER_ATTRS:
+            try:
+                process = getattr(self, attribute, None)
+            except RuntimeError:
+                process = None
+            if process is None:
+                continue
+            try:
+                alive = process.state() != QProcess.ProcessState.NotRunning
+            except RuntimeError:
+                alive = False
+            if alive:
+                try:
+                    process.kill()
+                except RuntimeError:
+                    pass
+            try:
+                if getattr(self, attribute, None) is process:
+                    setattr(self, attribute, None)
+            except RuntimeError:
+                pass
+        for timer in (getattr(self, "query_timer", None),
+                      getattr(self, "elapsed_timer", None)):
+            try:
+                if timer is not None:
+                    timer.stop()
+            except RuntimeError:
+                pass
 
     def _refresh_title(self):
         """Título con marca: ▶ en ejecución, ● modificado sin guardar."""
@@ -2238,6 +2280,7 @@ class QuerySessionTab(QWidget):
                                  timeout=settings["timeout"],
                                  preview_rows=min(settings["rows"], 1000)
                                  if settings["limit_rows"] else 1000,
+                                 max_transitions=settings["max_transitions"],
                                  ram_percent=settings["ram_percent"] if settings["ram_enabled"] else 0))
         if protected_fallback:
             scope = "selección" if self.query_editor.textCursor().hasSelection() else "script completo"
@@ -3045,6 +3088,42 @@ class QuerySessionTab(QWidget):
         self.refresh_sql_footer()
         self.show_results_mode("table" if self._result_sets else "text")
 
+    def restore_state(self, tabdata, connection):
+        """Restaurar SQL y resultados guardados (solo lectura hasta reconectar)."""
+        tabdata = tabdata or {}
+        self.query_editor.setPlainText(tabdata.get("sql", ""))
+        self.current_file = tabdata.get("current_file")
+        if tabdata.get("tab_name"):
+            self.tab_name = tabdata["tab_name"]
+        self._result_sets = tabdata.get("result_sets") or []
+        self._result_context = dict(connection or {})
+        if tabdata.get("result_query"):
+            self._result_context["query"] = tabdata["result_query"]
+        self._results_stopped = ""
+        self.result_grids.blockSignals(True)
+        try:
+            while self.result_grids.count():
+                widget = self.result_grids.widget(0)
+                self.result_grids.removeTab(0)
+                widget.deleteLater()
+            for index, preview in enumerate(self._result_sets):
+                table, _ = self.create_result_grid(preview.get("columns", []),
+                                                   preview.get("rows", []))
+                self.result_grids.addTab(table, self.result_grid_title(index, preview))
+                tip = self.result_grid_tooltip(preview)
+                if tip:
+                    self.result_grids.setTabToolTip(index, tip)
+            if not self._result_sets:
+                table, model = self.create_result_grid([], [])
+                self.result_grids.addTab(table, "Sin resultados")
+                self.results_table, self.results_model = table, model
+        finally:
+            self.result_grids.blockSignals(False)
+        self.results_text.setPlainText(tabdata.get("results_text", ""))
+        self.activate_result(0)
+        self.refresh_sql_footer()
+        self._refresh_title()
+
     def count_results(self):
         if self._disk_path:
             self.log_message("El conteo SQL no aplica a una pagina de captura; consulta las filas guardadas.")
@@ -3135,8 +3214,11 @@ class QuerySessionTab(QWidget):
 
     def send_query_request(self):
         if self.query_process is not None:
-            self.query_process.write(json.dumps(self._query_context).encode("utf-8"))
-            self.query_process.closeWriteChannel()
+            try:
+                self.query_process.write(json.dumps(self._query_context).encode("utf-8"))
+                self.query_process.closeWriteChannel()
+            except RuntimeError:
+                return
 
     def read_query_output(self):
         if self.query_process is None:
@@ -3430,9 +3512,13 @@ class QuerySessionTab(QWidget):
                 return
             finished = True
             timer.stop()
-            read_output()
-            read_error()
-            setattr(self, attribute, None)
+            try:
+                read_output()
+                read_error()
+            except RuntimeError:
+                return
+            if getattr(self, attribute, None) is process:
+                setattr(self, attribute, None)
             try:
                 if failure:
                     raise ValueError(failure[0])
@@ -3465,9 +3551,12 @@ class QuerySessionTab(QWidget):
                 QTimer.singleShot(0, self._app.close)
 
         def started():
-            timer.start(timeout_ms)
-            process.write(payload)
-            process.closeWriteChannel()
+            try:
+                timer.start(timeout_ms)
+                process.write(payload)
+                process.closeWriteChannel()
+            except RuntimeError:
+                return
 
         process.started.connect(started)
         process.readyReadStandardOutput.connect(read_output)
@@ -4466,12 +4555,22 @@ class CloudSqlOpsApp(QMainWindow):
         new_collection_btn.setToolTip("Crear una colección de sesiones")
         new_collection_btn.clicked.connect(self.new_collection)
         collections_buttons.addWidget(new_collection_btn)
+        delete_collection_btn = QPushButton("−")
+        delete_collection_btn.setObjectName("delete_collection_btn")
+        delete_collection_btn.setToolTip("Eliminar la colección activa (sus pestañas se cierran)")
+        delete_collection_btn.clicked.connect(self.delete_collection)
+        collections_buttons.addWidget(delete_collection_btn)
         # Connection button (cambia la conexión de la colección activa)
         self.connection_btn = QPushButton("⚙️ Conexión")
         self.connection_btn.setStyleSheet("QPushButton { background-color: #2196F3; color: white; padding: 8px; border-radius: 4px; font-weight: bold; }")
         self.connection_btn.clicked.connect(self.show_connection_dialog)
         self.connection_btn.setToolTip("Cambiar la conexión de la colección activa")
         collections_buttons.addWidget(self.connection_btn)
+        save_sessions_btn = QPushButton("💾 Guardar")
+        save_sessions_btn.setObjectName("save_sessions_btn")
+        save_sessions_btn.setToolTip("Guardar todas las sesiones con su estado y resultados para continuar después")
+        save_sessions_btn.clicked.connect(self.save_sessions)
+        collections_buttons.addWidget(save_sessions_btn)
         middle_layout.addLayout(collections_buttons)
 
         # Database tree
@@ -4615,6 +4714,11 @@ class CloudSqlOpsApp(QMainWindow):
         self._tree_conn_key = SessionCollection.conn_key(self.current_connection)
         self._refresh_collections_list()
         self._sync_panel_toggles()
+        if not self.restore_sessions():
+            if os.path.exists(self.sessions_file_path()):
+                self.log_message("⚠️ No se pudieron cargar las sesiones guardadas; inicio desde cero.")
+            else:
+                self.log_message("ℹ️ Sin sesiones guardadas: inicio desde cero.")
 
     def setup_auto_save(self):
         """Configurar auto-guardado de archivos .sql cada 5 segundos"""
@@ -4754,6 +4858,312 @@ class CloudSqlOpsApp(QMainWindow):
         self.log_message(f"📁 Colección creada: {collection.name} (sin conexión; usa ⚙️ Conexión).")
         return collection
 
+    def delete_collection(self):
+        """Eliminar la colección activa; si era la única, nace una nueva desde cero."""
+        victim = self.active_collection or self.collections[-1]
+        self.collections.remove(victim)
+        for tab in list(victim.tabs):
+            tab.shutdown_workers()
+            index = self.session_tabs.indexOf(tab)
+            if index >= 0:
+                self.session_tabs.removeTab(index)
+            tab.deleteLater()
+        victim.tabs = []
+        if not self.collections:
+            self._collection_counter += 1
+            self.collections.append(SessionCollection(f"Colección {self._collection_counter}"))
+        self._show_collection(self.collections[0])
+        self.log_message(f"🗑️ Colección eliminada: {victim.name}.")
+
+    # Claves de conexión que sí se guardan (sql_password vive solo en memoria).
+    SESSION_CONNECTION_KEYS = ("alias", "host", "database", "env", "subscription",
+                               "resource_group", "auth_method", "sql_user")
+
+    def sessions_file_path(self):
+        """Ruta de sesiones guardadas (~/.cloudsqlops/sessions.json)."""
+        try:
+            config_file = getattr(getattr(self, "config", None), "config_file", "")
+            if isinstance(config_file, str) and config_file:
+                return os.path.join(os.path.dirname(os.path.abspath(config_file)),
+                                     "sessions.json")
+        except (AttributeError, TypeError, ValueError):
+            pass
+        return os.path.expanduser(os.path.join("~", ".cloudsqlops", "sessions.json"))
+
+    def sessions_snapshot(self):
+        """Foto serializable de colecciones, SQL y resultados (sin secretos)."""
+        collections = []
+        for collection in self.collections:
+            connection = {key: (collection.connection or {}).get(key)
+                          for key in self.SESSION_CONNECTION_KEYS
+                          if (collection.connection or {}).get(key)}
+            tabs = []
+            for tab in collection.tabs:
+                tabs.append({
+                    "tab_name": tab.tab_name,
+                    "current_file": tab.current_file,
+                    "sql": tab.query_editor.toPlainText(),
+                    "results_text": tab.results_text.toPlainText(),
+                    "result_sets": tab._result_sets,
+                    "result_query": (tab._result_context or {}).get("query", ""),
+                    "affected_rows": sum(len(preview.get("rows", []))
+                                         for preview in (tab._result_sets or [])),
+                })
+            collections.append({
+                "name": collection.name,
+                "connection": connection,
+                "current": collection.current,
+                "tabs": tabs,
+            })
+        active = self.collections.index(self.active_collection) if self.active_collection in self.collections else 0
+        return {"version": 1, "collections": collections, "active": active}
+
+    def save_sessions(self):
+        """Guardar todas las sesiones con su estado y resultados."""
+        try:
+            for collection in self.collections:
+                collection.tabs = [tab for tab in self.session_tabs_list()
+                                   if tab in collection.tabs] or collection.tabs
+                if collection is self.active_collection:
+                    collection.tabs = self.session_tabs_list()
+                    current = self.active_tab()
+                    collection.current = collection.tabs.index(current) if current in collection.tabs else 0
+            path = self.sessions_file_path()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(self.sessions_snapshot(), handle, ensure_ascii=False, default=str)
+            self.log_message(f"💾 Sesiones guardadas: {path}. Al abrir la app se restaura el trabajo.")
+            return True
+        except (OSError, ValueError, TypeError) as error:
+            self.log_message(f"❌ No se pudieron guardar las sesiones: {error}")
+            return False
+
+    def restore_sessions(self):
+        """Restaurar colecciones, SQL y resultados guardados (sin contraseñas)."""
+        try:
+            with open(self.sessions_file_path(), encoding="utf-8") as handle:
+                data = json.load(handle)
+        except ValueError:
+            self._backup_corrupt_sessions()
+            return False
+        except OSError:
+            return False
+        collections = data.get("collections") if isinstance(data, dict) else None
+        if not collections:
+            return False
+        for tab in self.all_session_tabs():
+            tab.shutdown_workers()
+            index = self.session_tabs.indexOf(tab)
+            if index >= 0:
+                self.session_tabs.removeTab(index)
+            tab.deleteLater()
+        self.collections = []
+        self.active_collection = None
+        self._collection_counter = 0
+        for entry in collections:
+            self._collection_counter += 1
+            collection = SessionCollection(entry.get("name") or f"Colección {self._collection_counter}")
+            collection.connection = dict(entry.get("connection") or {})
+            collection.current = entry.get("current") or 0
+            self.collections.append(collection)
+        active_index = data.get("active", 0) if isinstance(data.get("active"), int) else 0
+        target = self.collections[min(active_index, len(self.collections) - 1)]
+        for collection, entry in zip(self.collections, collections):
+            self.active_collection = collection
+            for index in reversed(range(self.session_tabs.count())):
+                widget = self.session_tabs.widget(index)
+                if widget is not None and widget.objectName() != "plus_tab":
+                    self.session_tabs.removeTab(index)
+            collection.tabs = []
+            for tabdata in entry.get("tabs") or []:
+                tab = self._new_session_tab(title=tabdata.get("tab_name") or "script")
+                if tab is None:
+                    continue
+                tab.restore_state(tabdata, collection.connection)
+            collection.current = min(collection.current, max(0, len(collection.tabs) - 1))
+            if not collection.tabs:
+                self._new_session_tab()
+        self._show_collection(target)
+        self.log_message("📂 Sesiones restauradas. Reconecta (⚙️ Conexión) para ejecutar: "
+                         "las contraseñas no se guardan.")
+        return True
+
+    def _backup_corrupt_sessions(self):
+        """Mover sesiones ilegibles a backups/ para no bloquear arranques."""
+        try:
+            path = self.sessions_file_path()
+            backup_dir = os.path.join(os.path.dirname(path), "backups")
+            os.makedirs(backup_dir, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            target = os.path.join(backup_dir, f"sessions-{stamp}.json.corrupto")
+            os.replace(path, target)
+            self.log_message(f"⚠️ Sesiones guardadas corruptas; respaldo en {target} e inicio desde cero.")
+        except OSError as error:
+            self.log_message(f"⚠️ Sesiones guardadas corruptas y sin respaldo ({error}); inicio desde cero.")
+
+    def _maintenance_blocked(self):
+        """Motivo por el que el mantenimiento debe esperar, o "" si puede seguir."""
+        for tab in self.all_session_tabs():
+            if tab.is_busy():
+                return f"Hay operaciones en curso ({tab.tab_name}); espera o cancélalas."
+        try:
+            tree_busy = self.database_tree.process is not None
+        except (AttributeError, RuntimeError):
+            tree_busy = False
+        if tree_busy:
+            return "El árbol de base de datos está cargando; espera."
+        return ""
+
+    def _maintenance_status(self, message):
+        self.settings_status.setText(message)
+        self.log_message(message)
+
+    def reset_collections(self):
+        """Volver a una sola colección limpia (con confirmación)."""
+        blocked = self._maintenance_blocked()
+        if blocked:
+            self._maintenance_status(f"⚠️ {blocked}")
+            return False
+        answer = QMessageBox.question(
+            self, "Restablecer colecciones",
+            "Se eliminarán TODAS las colecciones y se creará una nueva desde cero. "
+            "El trabajo no guardado en disco se pierde. Esta acción no se puede deshacer.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        try:
+            for tab in self.all_session_tabs():
+                tab.shutdown_workers()
+                index = self.session_tabs.indexOf(tab)
+                if index >= 0:
+                    self.session_tabs.removeTab(index)
+                tab.deleteLater()
+            self.collections = []
+            self.active_collection = None
+            self._collection_counter += 1
+            fresh = SessionCollection(f"Colección {self._collection_counter}")
+            self.collections.append(fresh)
+            self._show_collection(fresh)
+            self._maintenance_status("🗑️ Colecciones restablecidas: una nueva desde cero.")
+            return True
+        except (AttributeError, RuntimeError) as error:
+            self._maintenance_status(f"❌ No se pudieron restablecer las colecciones: {error}")
+            return False
+        finally:
+            if not self.collections:
+                self._collection_counter += 1
+                self.collections.append(SessionCollection(f"Colección {self._collection_counter}"))
+                self._show_collection(self.collections[0])
+
+    def clear_execution_history(self):
+        """Borrar el historial de ejecuciones a disco (con confirmación)."""
+        blocked = self._maintenance_blocked()
+        if blocked:
+            self._maintenance_status(f"⚠️ {blocked}")
+            return False
+        answer = QMessageBox.question(
+            self, "Borrar historial",
+            "Se eliminará el historial de ejecuciones guardado (history.sqlite). "
+            "Las capturas .cloudsql NO se tocan. Esta acción no se puede deshacer.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        catalog = CAPTURES_DIRECTORY / "history.sqlite"
+        try:
+            catalog.unlink(missing_ok=True)
+        except OSError as error:
+            self._maintenance_status(f"❌ No se pudo borrar el historial: {error}")
+            return False
+        for tab in self.all_session_tabs():
+            tab.execution_list.clear()
+            tab.show_history_metadata(None)
+            tab._history_generation += 1
+        self._maintenance_status("🗑️ Historial de ejecuciones borrado.")
+        return True
+
+    def clear_temp_data(self):
+        """Vaciar caché y temporales sueltos (con confirmación)."""
+        blocked = self._maintenance_blocked()
+        if blocked:
+            self._maintenance_status(f"⚠️ {blocked}")
+            return False
+        answer = QMessageBox.question(
+            self, "Limpiar temporales",
+            "Se vaciará la caché de la app y los archivos temporales sueltos. "
+            "Sesiones, historial, capturas y proyectos NO se tocan.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        removed = 0
+        base = os.path.dirname(self.sessions_file_path())
+        cache_dir = os.path.join(base, "cache")
+        try:
+            if os.path.isdir(cache_dir):
+                for entry in os.scandir(cache_dir):
+                    if entry.is_file(follow_symlinks=False):
+                        os.unlink(entry.path)
+                        removed += 1
+            if os.path.isdir(str(CAPTURES_DIRECTORY)):
+                for entry in os.scandir(str(CAPTURES_DIRECTORY)):
+                    if entry.is_file(follow_symlinks=False) and entry.name.endswith(".tmp"):
+                        os.unlink(entry.path)
+                        removed += 1
+        except OSError as error:
+            self._maintenance_status(f"❌ No se pudieron limpiar los temporales: {error}")
+            return False
+        self._maintenance_status(f"🗑️ Temporales limpiados: {removed} archivo(s).")
+        return True
+
+    def delete_all_projects(self):
+        """Eliminar TODOS los proyectos con doble validación."""
+        blocked = self._maintenance_blocked()
+        if blocked:
+            self._maintenance_status(f"⚠️ {blocked}")
+            return False
+        projects_dir = os.path.abspath(self.projects_tree.projects_dir)
+        try:
+            entries = os.listdir(projects_dir)
+        except OSError as error:
+            self._maintenance_status(f"❌ No se pudo leer la carpeta de proyectos: {error}")
+            return False
+        answer = QMessageBox.question(
+            self, "Eliminar proyectos",
+            f"Se eliminarán TODOS los proyectos ({len(entries)}) de:\n{projects_dir}\n\n"
+            "Las pestañas conservan su texto como no guardado. Esta acción no se puede deshacer.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            self.log_message("Eliminación de proyectos cancelada.")
+            return False
+        text, ok = QInputDialog.getText(
+            self, "Doble confirmación",
+            "Escribe ELIMINAR para confirmar el borrado total:")
+        if not ok or text.strip() != "ELIMINAR":
+            self.log_message("Eliminación de proyectos cancelada (falta la segunda confirmación).")
+            return False
+        try:
+            for entry in os.scandir(projects_dir):
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry.path)
+                else:
+                    os.unlink(entry.path)
+        except OSError as error:
+            self._maintenance_status(f"❌ No se pudieron eliminar los proyectos: {error}")
+            return False
+        for tab in self.all_session_tabs():
+            if tab.current_file and os.path.abspath(tab.current_file).startswith(projects_dir + os.sep):
+                old = tab.current_file
+                tab.current_file = None
+                if old in tab._dirty_files:
+                    tab._dirty_files.remove(old)
+                tab._refresh_title()
+        self.projects_tree.load_projects()
+        self._maintenance_status(f"🗑️ Proyectos eliminados: {len(entries)}.")
+        return True
+
     def session_collections(self):
         return list(self.collections)
 
@@ -4775,7 +5185,13 @@ class CloudSqlOpsApp(QMainWindow):
         try:
             self.collections_list.clear()
             for collection in self.collections:
-                self.collections_list.addItem(collection.label())
+                item = QListWidgetItem(collection.label())
+                connection = collection.connection or {}
+                if connection.get("alias"):
+                    background, foreground = self.env_colors(connection.get("env"))
+                    item.setBackground(QBrush(QColor(background)))
+                    item.setForeground(QBrush(QColor(foreground)))
+                self.collections_list.addItem(item)
             if self.active_collection in self.collections:
                 self.collections_list.setCurrentRow(self.collections.index(self.active_collection))
         finally:
@@ -5135,6 +5551,7 @@ class CloudSqlOpsApp(QMainWindow):
             ("Limite de registros por resultado", "disk_rows_spin", 1, 2_000_000_000, "rows"),
             ("RAM sistema: umbral %", "ram_percent_spin", 10, 95, "ram_percent"),
             ("Captura: timeout segundos", "disk_timeout_spin", 30, 86400, "disk_timeout"),
+            ("Transiciones: máximo por batch", "transitions_spin", 10, 2000, "max_transitions"),
         ):
             line = QHBoxLayout()
             line.addWidget(QLabel(name))
@@ -5166,6 +5583,29 @@ class CloudSqlOpsApp(QMainWindow):
         self.clean_captures_btn = QPushButton("Limpiar archivos de captures...")
         self.clean_captures_btn.clicked.connect(self.clean_capture_files)
         layout.addWidget(self.clean_captures_btn)
+        layout.addWidget(QLabel("🧹 Mantenimiento de datos (cada sección pide confirmación)"))
+        for label_text, name, button_text, tooltip, slot in (
+            ("Colecciones: volver a una sola limpia", "reset_collections_btn",
+             "🗑️ Restablecer", "Eliminar todas las colecciones y crear una nueva desde cero",
+             self.reset_collections),
+            ("Historial de ejecuciones guardado", "clear_history_btn",
+             "🗑️ Borrar historial", "Eliminar el historial de ejecuciones a disco",
+             self.clear_execution_history),
+            ("Datos temporales (caché)", "clear_temp_btn",
+             "🗑️ Limpiar temporales", "Vaciar la caché y los temporales sueltos",
+             self.clear_temp_data),
+            ("Proyectos (doble confirmación)", "delete_projects_btn",
+             "🗑️ Eliminar proyectos", "Eliminar TODOS los proyectos; pide doble confirmación",
+             self.delete_all_projects),
+        ):
+            row = QHBoxLayout()
+            row.addWidget(QLabel(label_text), 1)
+            button = QPushButton(button_text)
+            button.setObjectName(name)
+            button.setToolTip(tooltip)
+            button.clicked.connect(lambda checked=False, slot=slot: slot())
+            row.addWidget(button)
+            layout.addLayout(row)
         self.settings_status = QLabel("")
         self.settings_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
         layout.addWidget(self.settings_status)
@@ -5230,6 +5670,7 @@ class CloudSqlOpsApp(QMainWindow):
             "ram_percent": self.ram_percent_spin.value(),
             "timeout": self.timeout_seconds(),
             "disk_timeout": self.disk_timeout_spin.value(),
+            "max_transitions": self.transitions_spin.value(),
         })
         if not self.config.save_query_settings(values):
             self.settings_status.setText("Error al guardar; se conservan los ajustes anteriores.")
@@ -5253,21 +5694,24 @@ class CloudSqlOpsApp(QMainWindow):
             self._refresh_window_title()
             self.log_message(f"✅ Conectado a {self.current_connection['alias']} ({self.current_connection['database']})")
     
+    # Colores por ambiente (PROD rojo, CERT amarillo, resto verde).
+    ENV_COLORS = {
+        "PROD": ("#ffcdd2", "#c62828"),
+        "CERT": ("#fff9c4", "#f57f17"),
+        "DEV": ("#c8e6c9", "#2e7d32"),
+    }
+
+    @classmethod
+    def env_colors(cls, env):
+        """(fondo, texto) según ambiente; DEV por defecto."""
+        return cls.ENV_COLORS.get(str(env or "").upper(), cls.ENV_COLORS["DEV"])
+
     def update_connection_info(self):
         """Actualizar label de conexión"""
         if self.current_connection:
             info = f"✅ {self.current_connection['alias']} | {self.current_connection['database']} ({self.current_connection['env']})"
-            # Color según ambiente
-            if self.current_connection['env'] == 'PROD':
-                color = "#ffcdd2"  # Rojo claro
-                text_color = "#c62828"  # Rojo oscuro
-            elif self.current_connection['env'] == 'CERT':
-                color = "#fff9c4"  # Amarillo
-                text_color = "#f57f17"  # Naranja
-            else:
-                color = "#c8e6c9"  # Verde claro
-                text_color = "#2e7d32"  # Verde oscuro
-            
+            color, text_color = self.env_colors(self.current_connection.get('env'))
+
             self.connection_info_label.setText(info)
             self.connection_info_label.setStyleSheet(f"QLabel {{ background: {color}; color: {text_color}; padding: 1px 8px; border: 1px solid {text_color}; border-radius: 4px; font-weight: bold; font-size: 12px; }}")
             self._refresh_window_title()
