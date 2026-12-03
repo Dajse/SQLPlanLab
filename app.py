@@ -6,6 +6,7 @@ Copyright (C) 2026 Dajse Cespedes Salas
 Publicado bajo la GNU General Public License v3.0 (ver LICENSE).
 """
 import sys
+import copy
 import json
 import os
 import csv
@@ -28,7 +29,7 @@ TAB_ATTRS = frozenset({
     "current_file", "_dirty_files", "_last_duration", "_query_started",
     "results_mode", "_result_search",
     "_disk_path", "_disk_rows", "_disk_start", "_disk_end",
-    "_result_sets", "_result_context", "_history_generation",
+    "_result_sets", "_result_context",
     "_query_started_wall", "_query_ended_wall",
 })
 
@@ -1300,8 +1301,6 @@ class QuerySessionTab(QWidget):
         self.cleanup_process = None
         self._close_after_document = False
         self._close_after_query = False
-        self._history_generation = 0
-        self._history_source_key = None
         self._disk_path = None
         self._disk_context = None
         self._disk_generation = 0
@@ -1321,6 +1320,8 @@ class QuerySessionTab(QWidget):
         self._result_context = None
         self._executed_sql = ""
         self._executed_sql_source = None
+        self.saved_executions = []
+        self._saved_seq = 0
         self._stage_status = ["idle"] * len(self.STAGE_DEFS)
         self._stage_start = [None] * len(self.STAGE_DEFS)
         self._stage_end = [None] * len(self.STAGE_DEFS)
@@ -1430,7 +1431,6 @@ class QuerySessionTab(QWidget):
         self._refresh_title()
         self._app._refresh_window_title()
         self.log_message(f"📄 Abierto: {Path(target).parent.name}/{Path(target).name}")
-        self.refresh_capture_history()
 
     def _build_ui(self):
         # ===== QUERY EDITOR SECTION =====
@@ -1874,21 +1874,30 @@ class QuerySessionTab(QWidget):
         self.app_messages_list.setToolTip("Mensajes del sistema en orden de aparición")
         history_layout.addWidget(self.app_messages_list, 1)
         history_layout.addWidget(QLabel("EJECUCIONES"))
-        self.history_source = QLabel("Sin archivo SQL (sesion libre)")
-        self.history_source.setWordWrap(True)
-        history_layout.addWidget(self.history_source)
+        saved_buttons = QHBoxLayout()
+        saved_buttons.setContentsMargins(0, 0, 0, 0)
+        self.save_result_btn = QPushButton("Guardar Resultado")
+        self.save_result_btn.setToolTip(
+            "Guardar los resultados actuales de esta pestaña (resultados, mensajes, log y plan)")
+        self.save_result_btn.clicked.connect(self.save_current_result)
+        saved_buttons.addWidget(self.save_result_btn, 1)
+        self.delete_saved_btn = QPushButton("Eliminar")
+        self.delete_saved_btn.setToolTip("Eliminar el resultado guardado seleccionado")
+        self.delete_saved_btn.clicked.connect(self.delete_saved_execution)
+        self.delete_saved_btn.setEnabled(False)
+        saved_buttons.addWidget(self.delete_saved_btn)
+        history_layout.addLayout(saved_buttons)
         self.execution_list = QListWidget()
-        self.execution_list.itemDoubleClicked.connect(self.open_history_capture)
-        self.execution_list.currentItemChanged.connect(self.show_history_metadata)
+        self.execution_list.setToolTip(
+            "Resultados guardados de esta pestaña (doble clic para cargarlos en la vista)")
+        self.execution_list.itemDoubleClicked.connect(self.open_saved_execution)
+        self.execution_list.currentItemChanged.connect(self.show_saved_metadata)
         history_layout.addWidget(self.execution_list, 1)
-        self.execution_metadata = QLabel("Solo capturas a disco. Doble clic para cargar resultados.")
+        self.execution_metadata = QLabel("Sin resultados guardados. Usa Guardar Resultado tras una ejecución.")
         self.execution_metadata.setWordWrap(True)
         self.execution_metadata.setTextFormat(Qt.TextFormat.PlainText)
         self.execution_metadata.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
         history_layout.addWidget(self.execution_metadata)
-        refresh_history = QPushButton("Actualizar historial")
-        refresh_history.clicked.connect(self.refresh_capture_history)
-        history_layout.addWidget(refresh_history)
         self.content_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.content_splitter.addWidget(vertical_splitter)
         self.content_splitter.addWidget(self.history_panel)
@@ -1904,7 +1913,7 @@ class QuerySessionTab(QWidget):
         layout.addWidget(self.content_splitter)
         self.update_run_scope()
         self._render_stages()
-        QTimer.singleShot(0, self.refresh_capture_history)
+        QTimer.singleShot(0, self.refresh_saved_list)
     def mark_file_dirty(self):
         """Marcar archivo como modificado y guardar posición"""
         if self.current_file and self.current_file not in self._dirty_files:
@@ -2039,7 +2048,6 @@ class QuerySessionTab(QWidget):
         self._refresh_title()
         self._app._refresh_window_title()
         self._app._select_project_item(path)
-        self.refresh_capture_history()
         verb = "creado y guardado" if created else "guardado (ya existía)"
         self.log_message(f"💾 Script {verb}: {Path(path).parent.name}/{Path(path).name}")
 
@@ -2065,7 +2073,6 @@ class QuerySessionTab(QWidget):
         self._sync_autosave_toggle()
         self._refresh_title()
         self._app._refresh_window_title()
-        self.refresh_capture_history()
         self.log_message(f"💾 Script exportado (auto-guardado apagado): {file_path}")
 
     def open_editor_search(self):
@@ -2504,8 +2511,6 @@ class QuerySessionTab(QWidget):
                                  ram_percent=settings["ram_percent"] if settings["ram_enabled"] else 0,
                                  timeout=settings["disk_timeout"]))
         self.log_message(f"Captura local: {path}. Datos acotados; no es copia integra de LOB.")
-        self.execution_list.setCurrentRow(-1)
-        self.refresh_capture_history()
 
     def open_disk_capture(self):
         if self.query_process is not None:
@@ -2531,70 +2536,206 @@ class QuerySessionTab(QWidget):
         self._disk_state = "partial"
         self.refresh_disk_page()
 
-    def refresh_capture_history(self):
+    # ===== RESULTADOS GUARDADOS (EJECUCIONES por pestaña) =====
+    # Cada snapshot congela todo lo relacionado a la ejecución: resultados,
+    # mensajes, log, plan y SQL ejecutado. Vive en memoria, asociado a la
+    # pestaña: si la pestaña es de un archivo SQL se asocia al archivo,
+    # si es libre se asocia a la sesión (colección/pestaña). Al cerrar la
+    # pestaña o colección los guardados se pierden (con aviso previo).
+
+    SAVED_SAFE_CONNECTION_KEYS = ("alias", "host", "database", "env",
+                                  "auth_method", "sql_user")
+
+    def _saved_association(self):
+        """Asociación del guardado: archivo SQL o sesión libre."""
+        if self.current_file:
+            return {"kind": "file", "file": self.current_file,
+                    "label": f"Archivo: {display_user_path(self.current_file)}"}
+        collection = ""
+        try:
+            for known in self._app.collections:
+                if self in known.tabs:
+                    collection = known.name
+                    break
+        except (AttributeError, RuntimeError):
+            collection = ""
+        return {"kind": "session", "file": None,
+                "label": f"Sesión: {collection or '?'} / {self.tab_name}"}
+
+    def _saved_server_label(self, server):
+        server = server or {}
+        if not server.get("alias"):
+            return "Sin conexión"
+        return f"{server.get('alias')} | {server.get('database', '')} ({server.get('env', '')})"
+
+    def save_current_result(self):
+        """Guardar los resultados actuales de la pestaña como un item."""
+        if self.is_busy():
+            self.log_message("⚠️ Espera a que termine la operación en curso antes de guardar.")
+            return False
+        has_results = bool(self._result_sets)
+        has_text = bool((self.results_text.toPlainText() or "").strip())
+        has_plan = self.plan_widget._plan is not None
+        has_sql = bool((self._executed_sql or "").strip())
+        if not (has_results or has_text or has_plan or has_sql):
+            self.log_message("Nada que guardar: ejecuta una consulta primero.")
+            return False
+        try:
+            connection = self._result_context or self.current_connection or {}
+            snapshot = {
+                "id": self._saved_seq,
+                "name": datetime.now().strftime("%Y%m%d-%H:%M:%S"),
+                "saved_at": datetime.now().isoformat(timespec="seconds"),
+                "association": self._saved_association(),
+                "server": {key: connection.get(key)
+                           for key in self.SAVED_SAFE_CONNECTION_KEYS
+                           if connection.get(key)},
+                "sql": self.query_editor.toPlainText(),
+                "executed_sql": self._executed_sql or "",
+                "result_sets": copy.deepcopy(self._result_sets or []),
+                "results_text": self.results_text.toPlainText(),
+                "log_text": self.messages_log.toPlainText(),
+                "plan": copy.deepcopy(self.plan_widget._plan),
+                "rows": (sum(len(preview.get("rows", []))
+                             for preview in (self._result_sets or []))
+                         if not self._disk_path else self._disk_rows),
+                "from_disk_page": bool(self._disk_path),
+            }
+        except (ValueError, TypeError, AttributeError) as error:
+            self.log_message(f"❌ No se pudo guardar el resultado: {error}")
+            return False
+        self._saved_seq += 1
+        rows = snapshot["rows"]
+        snapshot["name"] = f"{snapshot['name']} (rows:{rows})"
+        self.saved_executions.append(snapshot)
+        self.refresh_saved_list(select_id=snapshot["id"])
+        self.log_message(f"💾 Resultado guardado: {snapshot['name']}. "
+                         "Se pierde al cerrar la pestaña o colección.")
+        return True
+
+    def refresh_saved_list(self, select_id=None):
+        """Reconstruir la lista EJECUCIONES desde los guardados de la pestaña."""
         if getattr(self, "_close_after_document", False) or getattr(self, "_close_after_query", False):
             return
-        self._history_generation += 1
-        generation = self._history_generation
-        source = self.current_file
-        source_key = str(Path(source).resolve()) if source else ""
-        if source_key != self._history_source_key:
-            self._history_source_key = source_key
+        if select_id is None:
+            current = self.execution_list.currentItem()
+            if current is not None:
+                try:
+                    select_id = current.data(Qt.ItemDataRole.UserRole).get("id")
+                except (AttributeError, RuntimeError):
+                    select_id = None
+        self.execution_list.blockSignals(True)
+        try:
             self.execution_list.clear()
-            self.show_history_metadata(None)
-        self.history_source.setText(
-            f"{Path(source).parent.name} / {Path(source).name}" if source else "Sin archivo SQL")
-        self.history_source.setToolTip(str(source) if source else "")
-        if self.history_process is not None or self.cleanup_process is not None:
-            return
-        selected = self.execution_list.currentItem()
-        selected_path = (selected.data(Qt.ItemDataRole.UserRole)["path"] if selected else
-                         str(Path(self._disk_path).resolve()) if self._disk_path else None)
-        if not (CAPTURES_DIRECTORY / "history.sqlite").exists():
-            self.execution_list.clear()
-            self.show_history_metadata(None)
-            return
-
-        def loaded(result):
-            if generation != self._history_generation:
-                QTimer.singleShot(0, self.refresh_capture_history)
-                return
-            self.execution_list.clear()
-            for record in result["executions"]:
-                stamp = datetime.fromisoformat(record["started"]).strftime("%Y%m%d-%H:%M:%S")
-                item = QListWidgetItem(f"{stamp} (rows:{record['rows']})")
-                item.setData(Qt.ItemDataRole.UserRole, record)
+            for snapshot in self.saved_executions:
+                item = QListWidgetItem(snapshot["name"])
+                item.setData(Qt.ItemDataRole.UserRole, snapshot)
+                sql_first = (snapshot.get("executed_sql") or snapshot.get("sql") or "").splitlines()
                 item.setToolTip(
-                    f"{record['state']}: {record['reason']}\n"
-                    f"{display_user_path(record['path'])}")
+                    f"Guardado · {snapshot['association']['label']}\n"
+                    f"{(sql_first[0][:120] if sql_first else 'sin SQL')}")
                 self.execution_list.addItem(item)
-                if record["path"] == selected_path:
+                if select_id is not None and snapshot.get("id") == select_id:
                     self.execution_list.setCurrentItem(item)
-            if self.execution_list.currentItem() is None and self.execution_list.count():
-                self.execution_list.setCurrentRow(0)
-            if result.get("has_more"):
-                self.log_message("Historial: se muestran las 500 capturas mas recientes del archivo SQL.")
+        finally:
+            self.execution_list.blockSignals(False)
+        self.show_saved_metadata(self.execution_list.currentItem())
 
-        self.start_document_worker("history_process", "capture_history.py",
-                                   {"operation": "list", "folder": str(CAPTURES_DIRECTORY),
-                                    "source": str(source) if source else ""}, loaded, 5000)
-
-    def show_history_metadata(self, item, previous=None):
+    def show_saved_metadata(self, item, previous=None):
+        """Detalle del resultado guardado seleccionado."""
+        has_selection = item is not None
+        try:
+            self.delete_saved_btn.setEnabled(bool(has_selection))
+        except RuntimeError:
+            pass
         if item is None:
-            self.execution_metadata.setText("Sin ejecuciones guardadas para este archivo SQL.")
+            self.execution_metadata.setText(
+                "Sin resultados guardados. Usa Guardar Resultado tras una ejecución.")
             return
-        record = item.data(Qt.ItemDataRole.UserRole)
-        state = record["state"]
-        if state == "running" and not (self.query_process is not None
-                                       and self._disk_path
-                                       and str(Path(self._disk_path).resolve()) == record["path"]):
-            state = "interrumpida/incompleta"
+        try:
+            snapshot = item.data(Qt.ItemDataRole.UserRole)
+        except RuntimeError:
+            return
+        sql = (snapshot.get("executed_sql") or snapshot.get("sql") or "")
+        sql_preview = "\n".join(sql.splitlines()[:3])[:300]
         self.execution_metadata.setText(
-            f"Disco | guardadas: {record['rows']} | {state}\n"
-            f"{record['reason']}\n{display_user_path(record['path'])}")
+            f"Guardado | {snapshot.get('name', '')} | filas: {snapshot.get('rows', 0)}\n"
+            f"{snapshot['association']['label']}\n"
+            f"Servidor: {self._saved_server_label(snapshot.get('server'))}\n"
+            f"{sql_preview}")
 
-    def open_history_capture(self, item):
-        self.load_disk_capture(item.data(Qt.ItemDataRole.UserRole)["path"])
+    def _render_saved_previews(self, previews):
+        """Reconstruir las grillas desde resultados guardados (solo vista)."""
+        self.result_grids.blockSignals(True)
+        try:
+            while self.result_grids.count():
+                widget = self.result_grids.widget(0)
+                self.result_grids.removeTab(0)
+                widget.deleteLater()
+            for index, preview in enumerate(previews or []):
+                table, _ = self.create_result_grid(preview.get("columns", []),
+                                                   preview.get("rows", []))
+                self.result_grids.addTab(table, self.result_grid_title(index, preview))
+                tip = self.result_grid_tooltip(preview)
+                if tip:
+                    self.result_grids.setTabToolTip(index, tip)
+            if not previews:
+                table, model = self.create_result_grid([], [])
+                self.result_grids.addTab(table, "Sin resultados")
+                self.results_table, self.results_model = table, model
+        finally:
+            self.result_grids.blockSignals(False)
+        self.activate_result(0)
+
+    def open_saved_execution(self, item):
+        """Cargar un resultado guardado en la vista (doble clic; no toca el editor)."""
+        try:
+            snapshot = item.data(Qt.ItemDataRole.UserRole)
+        except RuntimeError:
+            return
+        self._result_sets = copy.deepcopy(snapshot.get("result_sets") or [])
+        self._result_context = dict(snapshot.get("server") or {})
+        if snapshot.get("executed_sql"):
+            self._result_context["query"] = snapshot["executed_sql"]
+        self._render_saved_previews(self._result_sets)
+        self.results_text.setPlainText(snapshot.get("results_text", ""))
+        try:
+            self.messages_log.setPlainText(snapshot.get("log_text", ""))
+        except RuntimeError:
+            pass
+        plan = snapshot.get("plan")
+        try:
+            if plan:
+                self.plan_widget.show_plan(copy.deepcopy(plan))
+            else:
+                self.plan_widget.reset()
+        except (ValueError, TypeError, AttributeError, KeyError) as error:
+            self.plan_widget.reset()
+            self.log_message(f"⚠️ El plan guardado no se pudo mostrar: {error}")
+        self.set_executed_sql(snapshot.get("executed_sql", ""),
+                              (snapshot.get("association") or {}).get("file"))
+        self.log_message(f"📂 Resultado guardado cargado: {snapshot.get('name', '')} "
+                         "(vista; el editor no se modificó).")
+
+    def delete_saved_execution(self):
+        """Eliminar el resultado guardado seleccionado."""
+        item = self.execution_list.currentItem()
+        if item is None:
+            self.log_message("Selecciona un resultado guardado para eliminarlo.")
+            return False
+        try:
+            snapshot = item.data(Qt.ItemDataRole.UserRole)
+            saved_id = snapshot.get("id")
+            name = snapshot.get("name", "")
+        except RuntimeError:
+            return False
+        self.saved_executions = [entry for entry in self.saved_executions
+                                 if entry.get("id") != saved_id]
+        self.refresh_saved_list()
+        self.log_message(f"🗑️ Resultado guardado eliminado: {name}.")
+        return True
+
+
 
     def record_capture_state(self, path, metadata):
         try:
@@ -2602,7 +2743,6 @@ class QuerySessionTab(QWidget):
                            metadata["state"], metadata.get("reason", ""))
         except (OSError, sqlite3.Error) as error:
             self.log_message(f"No se pudo actualizar el historial de la captura: {error}")
-        self.refresh_capture_history()
 
     def update_disk_controls(self):
         for action in (self.disk_previous, self.disk_next, self.disk_refresh,
@@ -3123,27 +3263,14 @@ class QuerySessionTab(QWidget):
         if tabdata.get("result_query"):
             self._result_context["query"] = tabdata["result_query"]
         self._results_stopped = ""
-        self.result_grids.blockSignals(True)
-        try:
-            while self.result_grids.count():
-                widget = self.result_grids.widget(0)
-                self.result_grids.removeTab(0)
-                widget.deleteLater()
-            for index, preview in enumerate(self._result_sets):
-                table, _ = self.create_result_grid(preview.get("columns", []),
-                                                   preview.get("rows", []))
-                self.result_grids.addTab(table, self.result_grid_title(index, preview))
-                tip = self.result_grid_tooltip(preview)
-                if tip:
-                    self.result_grids.setTabToolTip(index, tip)
-            if not self._result_sets:
-                table, model = self.create_result_grid([], [])
-                self.result_grids.addTab(table, "Sin resultados")
-                self.results_table, self.results_model = table, model
-        finally:
-            self.result_grids.blockSignals(False)
+        self._render_saved_previews(self._result_sets)
         self.results_text.setPlainText(tabdata.get("results_text", ""))
-        self.activate_result(0)
+        self.saved_executions = [dict(entry) for entry in (tabdata.get("saved_executions") or [])
+                                 if isinstance(entry, dict)]
+        ids = [entry.get("id") for entry in self.saved_executions
+               if isinstance(entry.get("id"), int)]
+        self._saved_seq = (max(ids) + 1) if ids else 0
+        self.refresh_saved_list()
         self.refresh_sql_footer()
         self._refresh_title()
 
@@ -3265,16 +3392,6 @@ class QuerySessionTab(QWidget):
                         progress = result["progress"]
                         if "disk" in progress:
                             self._disk_rows = progress["disk"]["rows"]
-                            for index in range(self.execution_list.count()):
-                                item = self.execution_list.item(index)
-                                record = item.data(Qt.ItemDataRole.UserRole)
-                                if self._disk_path and record["path"] == str(Path(self._disk_path).resolve()):
-                                    record.update(progress["disk"])
-                                    item.setData(Qt.ItemDataRole.UserRole, record)
-                                    stamp = datetime.fromisoformat(record["started"]).strftime("%Y%m%d-%H:%M:%S")
-                                    item.setText(f"{stamp} (rows:{record['rows']})")
-                                    if item is self.execution_list.currentItem():
-                                        self.show_history_metadata(item)
                             if self._disk_rows and not self._result_sets:
                                 self.refresh_disk_page(0)
                             self.update_disk_controls()
@@ -4945,6 +5062,16 @@ class CloudSqlOpsApp(QMainWindow):
                 QMessageBox.StandardButton.No)
             if answer != QMessageBox.StandardButton.Yes:
                 return
+        if widget.saved_executions:
+            count = len(widget.saved_executions)
+            answer = QMessageBox.question(
+                self, "Cerrar pestaña",
+                f"La pestaña '{widget.tab_name}' tiene {count} resultado(s) guardado(s) "
+                "que se perderán (incluido el SQL de la pestaña). ¿Cerrar de todos modos?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
         self.session_tabs.removeTab(index)
         if self.active_collection is not None and widget in self.active_collection.tabs:
             self.active_collection.tabs.remove(widget)
@@ -4983,6 +5110,16 @@ class CloudSqlOpsApp(QMainWindow):
     def delete_collection(self):
         """Eliminar la colección activa; si era la única, nace una nueva desde cero."""
         victim = self.active_collection or self.collections[-1]
+        saved = sum(len(getattr(tab, "saved_executions", []) or []) for tab in victim.tabs)
+        if saved:
+            answer = QMessageBox.question(
+                self, "Eliminar colección",
+                f"La colección '{victim.name}' tiene {saved} resultado(s) guardado(s) "
+                "que se perderán (incluido el SQL de sus pestañas). ¿Eliminar de todos modos?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
         self.collections.remove(victim)
         for tab in list(victim.tabs):
             tab.shutdown_workers()
@@ -5031,6 +5168,7 @@ class CloudSqlOpsApp(QMainWindow):
                     "result_query": (tab._result_context or {}).get("query", ""),
                     "affected_rows": sum(len(preview.get("rows", []))
                                          for preview in (tab._result_sets or [])),
+                    "saved_executions": tab.saved_executions,
                 })
             collections.append({
                 "name": collection.name,
@@ -5147,10 +5285,15 @@ class CloudSqlOpsApp(QMainWindow):
         if blocked:
             self._maintenance_status(f"⚠️ {blocked}")
             return False
+        saved = sum(len(getattr(tab, "saved_executions", []) or [])
+                      for tab in self.all_session_tabs())
+        extra = (f" Hay {saved} resultado(s) guardado(s) que también se perderán."
+                 if saved else "")
         answer = QMessageBox.question(
             self, "Restablecer colecciones",
             "Se eliminarán TODAS las colecciones y se creará una nueva desde cero. "
-            "El trabajo no guardado en disco se pierde. Esta acción no se puede deshacer.",
+            f"El trabajo no guardado en disco se pierde.{extra} "
+            "Esta acción no se puede deshacer.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No)
         if answer != QMessageBox.StandardButton.Yes:
@@ -5187,7 +5330,8 @@ class CloudSqlOpsApp(QMainWindow):
             return False
         answer = QMessageBox.question(
             self, "Borrar historial",
-            "Se eliminará el historial de ejecuciones guardado (history.sqlite). "
+            "Se eliminarán el historial de ejecuciones a disco (history.sqlite) y "
+            "los resultados guardados de todas las pestañas. "
             "Las capturas .cloudsql NO se tocan. Esta acción no se puede deshacer.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No)
@@ -5200,10 +5344,10 @@ class CloudSqlOpsApp(QMainWindow):
             self._maintenance_status(f"❌ No se pudo borrar el historial: {error}")
             return False
         for tab in self.all_session_tabs():
-            tab.execution_list.clear()
-            tab.show_history_metadata(None)
-            tab._history_generation += 1
-        self._maintenance_status("🗑️ Historial de ejecuciones borrado.")
+            tab.saved_executions = []
+            tab.refresh_saved_list()
+        self._maintenance_status("🗑️ Historial de ejecuciones borrado "
+                                 "(catálogo a disco y resultados guardados).")
         return True
 
     def clear_temp_data(self):
@@ -5426,7 +5570,6 @@ class CloudSqlOpsApp(QMainWindow):
         tab._refresh_title()
         self._refresh_window_title()
         tab.log_message(f"📄 Abierto: {Path(target).parent.name}/{Path(target).name}")
-        tab.refresh_capture_history()
         self._select_project_item(target)
         return tab
 
@@ -6333,10 +6476,7 @@ class CloudSqlOpsApp(QMainWindow):
             for tab in self.all_session_tabs():
                 if tab._disk_path and not Path(tab._disk_path).exists():
                     tab.clear_results()
-                tab._history_generation += 1
-                tab.execution_list.clear()
-                tab.show_history_metadata(None)
-                QTimer.singleShot(0, tab.refresh_capture_history)
+                tab.refresh_saved_list()
             message = f"Capturas eliminadas: {result['removed']}."
             if result["errors"]:
                 message = "Limpieza parcial. " + message + " Errores: " + "; ".join(result["errors"])

@@ -184,20 +184,18 @@ python app.py
   se informa del error y no se inicia la captura; no se usa otra ruta silenciosamente.
   Las capturas antiguas en `~/.cloudsqlops/captures` no se mueven ni eliminan:
   siguen accesibles mediante Abrir captura. La ubicación manual sigue siendo elegible.
-- El panel derecho **EJECUCIONES** muestra las capturas a disco del archivo SQL
-  abierto en Proyecto, con formato **aaaaMMdd-HH:MM:SS (rows:####)**, más nuevas
-  primero. La asociación usa la ruta completa del archivo SQL al iniciar la
-  captura y persiste en `captures/history.sqlite`; cambiar de archivo durante
-  una ejecución no cambia su propietario. Run protegido no genera historial.
-  Las ejecuciones sin archivo SQL quedan agrupadas bajo **Sin archivo SQL**.
-  Se muestran las 500 más recientes por archivo, sin cargar sus resultados en RAM.
-  El listado relee solo la metadata confirmada de cada captura en un proceso
-  auxiliar, para recuperar filas/estado aunque la aplicación se haya cerrado
-  antes de actualizar el catálogo; si no puede releerla, indica el problema y
-  conserva el último estado registrado.
-- Al seleccionar una ejecución se muestran su ruta, filas guardadas, estado
-  y motivo de interrupción. **Doble clic** abre su captura sin conexión SQL y
-  restaura las grillas paginadas y los mensajes de esa ejecución. Una captura
+- El panel derecho **EJECUCIONES** muestra los resultados guardados de la
+  pestaña con **Guardar Resultado**, con formato **aaaaMMdd-HH:MM:SS (rows:####)**.
+  Cada guardado congela resultados, mensajes, log, plan y SQL ejecutado; si la
+  pestaña es de un archivo SQL se asocia al archivo, si es libre se asocia a la
+  sesión (colección/pestaña). Los guardados viven en memoria y se pierden al
+  cerrar la pestaña o colección (con aviso previo). El catálogo a disco
+  (`captures/history.sqlite`) sigue usándose por dentro para las capturas; abrir
+  una captura suelta se hace desde el menú con **Abrir captura de disco...**.
+- Al seleccionar un guardado se muestran su fecha, filas, asociación, servidor
+  y el SQL ejecutado. **Doble clic** lo carga en la vista (grillas, mensajes, log
+  y plan) sin modificar el editor. El botón **Eliminar** quita el seleccionado.
+  Una captura
   interrumpida conserva lo confirmado; una ejecución que falló antes de crear
   resultados puede aparecer en el historial, pero no tendrá grilla recuperable.
   Las capturas previas a esta funcionalidad no tienen asociación: se siguen

@@ -179,10 +179,11 @@ Texto seleccionable.
   aparición (`app_messages_list`).
 - `EJECUCIONES` (sin botón: ocultar se hace con `S9` junto a la
   pestaña `Query Editor`, con `»`, con `Mostrar ejecuciones` del
-  menú `Más` o con el cronómetro de `S3`):
-  archivo SQL actual (`history_source`), lista de capturas
-  (`execution_list`, doble clic carga la captura), metadato de la
-  seleccionada y botón `Actualizar historial`.
+  menú `Más` o con el cronómetro de `S3`): botones `Guardar Resultado`
+  y `Eliminar`, lista de guardados de la pestaña (`execution_list`,
+  doble clic carga el snapshot en la vista sin tocar el editor) y
+  metadato del seleccionado (fecha, filas, asociación archivo/sesión,
+  servidor y SQL).
 - Botón de borde `»/«` para mostrar u ocultar el panel.
 
 ## Nombres acordados

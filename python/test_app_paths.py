@@ -111,19 +111,14 @@ class ExecutionPathDisplayTests(unittest.TestCase):
 
     def test_execution_metadata_hides_home(self):
         home = os.path.abspath(os.path.expanduser("~"))
-        full = os.path.join(home, "Tools", "SQLPlanLab", "captures",
-                            "results_ix1_ahia.cloudsql")
-
-        class StubItem:
-            def data(self, _role):
-                return {"rows": 5, "state": "complete", "reason": "ok",
-                        "path": full}
-
-        self.window.show_history_metadata(StubItem())
+        tab = self.window.active_tab()
+        tab.current_file = os.path.join(home, "proyecto", "query.sql")
+        tab._executed_sql = "SELECT 1"
+        tab._result_sets = [{"columns": ["a"], "rows": [[1]]}]
+        self.assertTrue(tab.save_current_result())
         text = self.window.execution_metadata.text()
-        self.assertIn("$HOME/Tools/SQLPlanLab/captures/results_ix1_ahia.cloudsql",
-                      text)
-        self.assertNotIn("/Users/", text)
+        self.assertIn("$HOME/proyecto/query.sql", text)
+        self.assertNotIn(home, text.replace("$HOME", ""))
 
 
 if __name__ == "__main__":

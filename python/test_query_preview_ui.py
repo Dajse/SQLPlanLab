@@ -55,35 +55,26 @@ class QueryUITests(unittest.TestCase):
             "history_process", "cleanup_process", "query_process", "page_process",
             "editor_process", "export_process")))
 
-    def test_capture_history_tracks_sql_file_and_double_click_reopens(self):
+    def test_saved_result_tracks_tab_and_double_click_reloads(self):
         with tempfile.TemporaryDirectory() as root:
             source = Path(root) / "project/query.sql"
             self.window.current_file = str(source)
             self.window.capture_query_to_disk(automatic=True)
             self.wait_until(lambda: self.window.query_process is None
-                            and self.window.page_process is None
-                            and self.window.history_process is None
-                            and self.window.execution_list.count() == 1
-                            and "(rows:2)" in self.window.execution_list.item(0).text())
+                            and self.window.page_process is None)
+            self.assertTrue(self.window.save_current_result())
+            self.assertEqual(self.window.execution_list.count(), 1)
             item = self.window.execution_list.item(0)
             self.assertIn("(rows:2)", item.text())
-            self.assertEqual(item.data(app_module.Qt.ItemDataRole.UserRole)["state"], "complete")
-            path = self.window._disk_path
+            self.assertEqual(item.data(app_module.Qt.ItemDataRole.UserRole)
+                             ["association"]["kind"], "file")
             self.window.clear_results()
-            self.window.open_history_capture(item)
-            self.wait_until(lambda: self.window.page_process is None
-                            and self.window.history_process is None)
-            self.assertEqual(Path(self.window._disk_path).resolve(), Path(path).resolve())
+            self.window.open_saved_execution(item)
             self.assertEqual(self.window.results_model.rowCount(), 2)
-            self.assertIn("guardadas: 2", self.window.execution_metadata.text())
+            self.assertIn("filas: 2", self.window.execution_metadata.text())
+            self.assertIn("Archivo:", self.window.execution_metadata.text())
             self.window.current_file = str(Path(root) / "different/query.sql")
-            self.window.refresh_capture_history()
-            self.wait_until(lambda: self.window.history_process is None)
-            self.assertEqual(self.window.execution_list.count(), 0)
-            self.window.current_file = str(source)
-            self.window.refresh_capture_history()
-            self.wait_until(lambda: self.window.history_process is None
-                            and self.window.execution_list.count() == 1)
+            self.window.refresh_saved_list()
             self.assertEqual(self.window.execution_list.count(), 1)
 
     def tab_splitter(self):
@@ -203,25 +194,18 @@ class QueryUITests(unittest.TestCase):
                                           self.window.current_file)["executions"], [])
             self.assertEqual(start.call_count, 1)
 
-    def test_history_reappears_in_new_window_without_sql_connection(self):
-        from capture_history import register_capture, update_capture
+    def test_disk_capture_catalog_tracks_file_without_ui_list(self):
+        from capture_history import register_capture, update_capture, list_captures
         source = str(app_module.CAPTURES_DIRECTORY.parent / "project/test.sql")
         path = app_module.CAPTURES_DIRECTORY / "saved.cloudsql"
         register_capture(app_module.CAPTURES_DIRECTORY, path, source)
         update_capture(app_module.CAPTURES_DIRECTORY, path, 999, "partial", "timeout")
-        restored = app_module.CloudSqlOpsApp()
-        try:
-            restored.current_file = source
-            restored.refresh_capture_history()
-            self.wait_until(lambda: restored.history_process is None
-                            and restored.execution_list.count() == 1)
-            self.assertIsNone(restored.current_connection)
-            self.assertIn("(rows:999)", restored.execution_list.item(0).text())
-            self.assertIn("partial", restored.execution_metadata.text())
-            self.assertIn("timeout", restored.execution_metadata.text())
-        finally:
-            restored.close()
-            self.wait_until(lambda: restored.history_process is None)
+        executions = list_captures(app_module.CAPTURES_DIRECTORY, source)["executions"]
+        self.assertEqual(len(executions), 1)
+        self.assertEqual(executions[0]["rows"], 999)
+        self.assertEqual(executions[0]["state"], "partial")
+        # La lista EJECUCIONES solo muestra resultados guardados, no el catálogo.
+        self.assertEqual(self.window.execution_list.count(), 0)
 
     def wait_until(self, predicate, seconds=5):
         deadline = time.monotonic() + seconds
