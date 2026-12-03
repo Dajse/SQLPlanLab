@@ -3790,6 +3790,51 @@ class QuerySessionTab(QWidget):
                 and self._stages_total_start is not None):
             self._render_stages()
     
+    @staticmethod
+    def sanitize_export_stem(text):
+        """Nombre seguro para archivos: sin separadores ni reservados."""
+        cleaned = "".join("_" if char in '/\\:*?"<>|' else char
+                          for char in str(text or "").strip())
+        return cleaned or "servidor"
+
+    def export_server_name(self):
+        """Alias de la conexión del resultado (o activa) para nombrar archivos."""
+        for candidate in (getattr(self, "_result_context", None),
+                          getattr(self, "_query_context", None),
+                          getattr(self, "current_connection", None)):
+            if candidate and candidate.get("alias"):
+                return self.sanitize_export_stem(candidate.get("alias"))
+        return "servidor"
+
+    def default_export_filename(self, extension):
+        """<servidor>-aaaammdd_hhmmss.<ext> para las exportaciones."""
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        return f"{self.export_server_name()}-{stamp}.{extension.lstrip('.')}"
+
+    def build_export_dialog(self, caption, default_path, file_filter):
+        """Diálogo propio ancho con nombre editable (copiar/pegar)."""
+        dialog = QFileDialog(self, caption, str(Path(default_path).parent))
+        dialog.setOption(QFileDialog.Option.DontUseNativeDialog, True)
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setFileMode(QFileDialog.FileMode.AnyFile)
+        dialog.setNameFilter(file_filter)
+        dialog.selectFile(Path(default_path).name)
+        dialog.resize(960, 620)
+        dialog.setMinimumWidth(760)
+        for edit in dialog.findChildren(QLineEdit):
+            edit.setReadOnly(False)
+            edit.setMinimumWidth(420)
+        return dialog
+
+    def export_save_path(self, caption, default_path, file_filter):
+        """Pedir ruta de guardado; ("", "") si se cancela."""
+        dialog = self.build_export_dialog(caption, default_path, file_filter)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            selected = dialog.selectedFiles()
+            if selected:
+                return selected[0], dialog.selectedNameFilter()
+        return "", ""
+
     def export_results(self, kind=None):
         """Export results"""
         if self.export_process is not None:
@@ -3798,9 +3843,10 @@ class QuerySessionTab(QWidget):
         if kind not in ("csv", "json", "xlsx"):
             kind = None
         default_kind = kind or "csv"
-        file_path, selected_format = QFileDialog.getSaveFileName(
-            self, "Exportar vistas previas",
-            os.path.expanduser("~/Downloads/results_" + datetime.now().strftime("%Y%m%d_%H%M%S") + "." + default_kind),
+        default_path = os.path.join(os.path.expanduser("~/Downloads"),
+                                    self.default_export_filename(default_kind))
+        file_path, selected_format = self.export_save_path(
+            "Exportar vistas previas", default_path,
             f"{kind.upper()} (*.{kind})" if kind else "CSV (*.csv);;JSON (*.json);;XLSX (*.xlsx)"
         )
         if not file_path:
@@ -3861,6 +3907,7 @@ class QuerySessionTab(QWidget):
         if not directory:
             return
         request = {"mode": "sets", "kind": kind, "dir": directory,
+                   "prefix": self.default_export_filename(kind).rsplit(".", 1)[0],
                    "previews": self._export_previews_payload()}
         self.log_message(f"Exportando por conjunto .{kind}: solo vistas previas cargadas.")
         self.start_document_worker(
@@ -3875,11 +3922,10 @@ class QuerySessionTab(QWidget):
         if self.export_process is not None:
             self.log_message("Ya hay una exportacion en curso.")
             return
-        file_path, _ = QFileDialog.getSaveFileName(
-            self, "Paquete completo (.zip)",
-            os.path.expanduser("~/Downloads/cloudsqlops_" + datetime.now().strftime(
-                "%Y%m%d_%H%M%S") + ".zip"),
-            "ZIP (*.zip)")
+        default_path = os.path.join(os.path.expanduser("~/Downloads"),
+                                        self.default_export_filename("zip"))
+        file_path, _ = self.export_save_path(
+            "Paquete completo (.zip)", default_path, "ZIP (*.zip)")
         if not file_path:
             return
         if not file_path.lower().endswith(".zip"):
@@ -3912,11 +3958,10 @@ class QuerySessionTab(QWidget):
         if self.export_process is not None:
             self.log_message("Ya hay una exportacion en curso.")
             return
-        file_path, _ = QFileDialog.getSaveFileName(
-            self, "Reporte (.html)",
-            os.path.expanduser("~/Downloads/cloudsqlops_" + datetime.now().strftime(
-                "%Y%m%d_%H%M%S") + ".html"),
-            "HTML (*.html)")
+        default_path = os.path.join(os.path.expanduser("~/Downloads"),
+                                        self.default_export_filename("html"))
+        file_path, _ = self.export_save_path(
+            "Reporte (.html)", default_path, "HTML (*.html)")
         if not file_path:
             return
         if not file_path.lower().endswith((".html", ".htm")):
@@ -3962,10 +4007,10 @@ class QuerySessionTab(QWidget):
         if not query_text.strip():
             self.log_message("❌ La query está vacía")
             return
-        file_path, _ = QFileDialog.getSaveFileName(
-            self, f"Exportar TODO (completo, .{kind})",
-            os.path.expanduser("~/Downloads/todo_" + datetime.now().strftime(
-                "%Y%m%d_%H%M%S") + f".{kind}"),
+        default_path = os.path.join(os.path.expanduser("~/Downloads"),
+                                        self.default_export_filename(kind))
+        file_path, _ = self.export_save_path(
+            f"Exportar TODO (completo, .{kind})", default_path,
             f"{kind.upper()} (*.{kind})")
         if not file_path:
             return

@@ -57,8 +57,8 @@ def export_previews(path, kind, previews, temporary=None):
             os.unlink(temporary)
 
 
-def export_sets_separate(directory, kind, previews):
-    """Un archivo por result set: result_1.<kind>, result_2.<kind>, ..."""
+def export_sets_separate(directory, kind, previews, prefix="result"):
+    """Un archivo por result set: <prefix>_1.<kind>, <prefix>_2.<kind>, ..."""
     if kind not in ("csv", "json", "xlsx"):
         raise ValueError(f"Formato no soportado: {kind}")
     if not isinstance(previews, list) or not previews:
@@ -71,7 +71,7 @@ def export_sets_separate(directory, kind, previews):
             columns = [str(c) for c in preview["columns"]]
             rows = [[_cell_text(v) for v in row] for row in preview["rows"]]
             single = {"columns": columns, "rows": rows}
-            out = target_dir / f"result_{index}.{kind}"
+            out = target_dir / f"{prefix}_{index}.{kind}"
             descriptor, temporary = tempfile.mkstemp(dir=target_dir, suffix="." + kind)
             os.close(descriptor)
             try:
@@ -336,7 +336,8 @@ def main():
         mode = request.get("mode", "single")
         if mode == "sets":
             files = export_sets_separate(request["dir"], request["kind"],
-                                         request["previews"])
+                                         request["previews"],
+                                         request.get("prefix", "result"))
             print(json.dumps({"ok": True, "files": files, "kind": request["kind"]}))
         elif mode == "bundle":
             path = export_bundle_zip(request["path"], request.get("bundle", {}),

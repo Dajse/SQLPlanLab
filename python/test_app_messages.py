@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -184,7 +184,7 @@ class ExportWiringTests(AppMessagesPanelTests):
         def fake_task(context):
             captured.update(context)
 
-        with patch.object(app_module.QFileDialog, "getSaveFileName",
+        with patch.object(self.window.active_tab(), "export_save_path",
                            return_value=("/tmp/todo_test.csv", "CSV (*.csv)")), \
              patch.object(self.window.active_tab(), "start_sql_task", side_effect=fake_task):
             try:
@@ -218,7 +218,7 @@ class ExportWiringTests(AppMessagesPanelTests):
         def fake_document(attribute, script, request, on_success, timeout_ms):
             captured.update(request)
 
-        with patch.object(app_module.QFileDialog, "getSaveFileName",
+        with patch.object(self.window.active_tab(), "export_save_path",
                            return_value=("/tmp/b_test.zip", "ZIP (*.zip)")), \
              patch.object(self.window.active_tab(), "start_document_worker", side_effect=fake_document):
             try:
@@ -416,6 +416,47 @@ class FooterNoticeTests(AppMessagesPanelTests):
         tab = self.window.active_tab()
         self.assertTrue(hasattr(tab, "footer_expand_btn"))
         self.assertEqual(tab.footer_full_text(), tab.results_notice.text())
+
+
+class ExportNamingTests(AppMessagesPanelTests):
+    def test_default_name_uses_server_and_timestamp(self):
+        tab = self.window.active_tab()
+        tab._result_context = {"alias": "SRV 1/PROD", "host": "srv1.db.net",
+                               "database": "ventas", "env": "DEV"}
+        name = tab.default_export_filename("csv")
+        self.assertRegex(name, r"^SRV 1_PROD-\d{8}_\d{6}\.csv$")
+
+    def test_default_name_without_connection(self):
+        tab = self.window.active_tab()
+        tab._result_context = None
+        tab._query_context = {}
+        with patch.object(type(tab), "current_connection",
+                          new_callable=lambda: property(lambda self: None)):
+            name = tab.default_export_filename("xlsx")
+        self.assertRegex(name, r"^servidor-\d{8}_\d{6}\.xlsx$")
+
+    def test_export_dialog_is_wide_and_filename_editable(self):
+        tab = self.window.active_tab()
+        dialog = tab.build_export_dialog("Exportar", "/tmp/SRV1-20250101_010101.csv",
+                                         "CSV (*.csv)")
+        try:
+            self.assertTrue(dialog.testOption(app_module.QFileDialog.Option.DontUseNativeDialog))
+            self.assertGreaterEqual(dialog.minimumWidth(), 700)
+            edits = dialog.findChildren(app_module.QLineEdit)
+            self.assertTrue(edits)
+            self.assertTrue(all(not edit.isReadOnly() for edit in edits))
+        finally:
+            dialog.close()
+
+    def test_export_save_path_returns_dialog_selection(self):
+        tab = self.window.active_tab()
+        stub = MagicMock()
+        stub.exec.return_value = int(app_module.QDialog.DialogCode.Accepted)
+        stub.selectedFiles.return_value = ["/tmp/SRV1-20250101_010101.csv"]
+        stub.selectedNameFilter.return_value = "CSV (*.csv)"
+        with patch.object(tab, "build_export_dialog", return_value=stub):
+            self.assertEqual(tab.export_save_path("Exportar", "/tmp/f.csv", "CSV (*.csv)"),
+                             ("/tmp/SRV1-20250101_010101.csv", "CSV (*.csv)"))
 
 
 if __name__ == "__main__":
