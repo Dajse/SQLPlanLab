@@ -128,13 +128,15 @@ def fetch_result_sets(cursor, initial_messages=(), on_progress=None, single_sele
             result_sets.append(preview)
             if on_progress:
                 on_progress({"result_sets": result_sets, "messages": messages,
-                             "affected_rows": affected_rows, "stopped": "Batch en curso."})
+                             "affected_rows": affected_rows, "transitions": transitions,
+                             "stopped": "Batch en curso."})
         else:
             affected_rows += max(cursor.rowcount, 0)
         capture_messages()
         if on_progress and not cursor.description:
             on_progress({"result_sets": result_sets, "messages": messages,
-                         "affected_rows": affected_rows, "stopped": "Batch en curso."})
+                         "affected_rows": affected_rows, "transitions": transitions,
+                         "stopped": "Batch en curso."})
         if single_select and result_sets:
             if result_sets[-1]["truncated"]:
                 cursor.cancel()
@@ -150,4 +152,5 @@ def fetch_result_sets(cursor, initial_messages=(), on_progress=None, single_sele
     return {
         "result_sets": result_sets, "messages": messages,
         "affected_rows": affected_rows, "stopped": stopped,
+        "transitions": transitions,
     }

@@ -1281,6 +1281,7 @@ class QuerySessionTab(QWidget):
         self._query_ended_wall = None
         self._query_context = {}
         self._result_context = None
+        self._last_transitions = None
         self.messages_mode = "live"
         self.messages_stage = None
         self._stages_follow = False
@@ -2857,6 +2858,18 @@ class QuerySessionTab(QWidget):
         database = context.get("database") or "—"
         return f"Servidor: {alias} ({host}) · Base de datos: {database}"
 
+    def preview_result_log(self, result, status, row_count):
+        """Línea de Log al cerrar un preview, con contador de transiciones."""
+        icon = {'error': '❌', 'partial': '⚠️'}.get(status, '✅')
+        text = (f"{icon} {len(self._result_sets)} conjuntos, {row_count} filas visibles"
+                f" en {self.format_duration(self._last_duration)}.")
+        transitions = (result or {}).get("transitions")
+        if isinstance(transitions, int):
+            limit = ((getattr(self, "_query_context", None) or {}).get("max_transitions")
+                     or 100)
+            text += f" Transiciones: {transitions}/{limit}."
+        return text
+
     def execution_summary_lines(self, status, context=None, row_count=0, error_msg=None):
         """Bloque de líneas estilo SSMS para la pestaña Messages."""
         context = context if context is not None else getattr(self, "_query_context", {}) or {}
@@ -3165,6 +3178,7 @@ class QuerySessionTab(QWidget):
         self._query_started_wall = datetime.now()
         self._query_ended_wall = None
         self._last_duration = None
+        self._last_transitions = None
         self._query_stop_reason = ""
         self._query_final = None
         self._partial_result = None
@@ -3380,9 +3394,8 @@ class QuerySessionTab(QWidget):
                 if error_count:
                     error_msg = result["stopped"]
                     self.log_message(f"⚠️ {error_msg}")
-                self.log_message(f"{'❌' if status == 'error' else '⚠️' if status == 'partial' else '✅'} "
-                                 f"{len(self._result_sets)} conjuntos, {row_count} filas visibles"
-                                 f" en {self.format_duration(self._last_duration)}.")
+                self._last_transitions = result.get("transitions")
+                self.log_message(self.preview_result_log(result, status, row_count))
                 if not self._result_sets:
                     row_count = result["affected_rows"]
                     self.set_results_footer(status, f"Operación sin grilla: {row_count} filas afectadas. "
@@ -4067,6 +4080,16 @@ class QuerySessionTab(QWidget):
             sets = getattr(self, "_result_sets", []) or []
             rows = sum(len(preview.get("rows", [])) for preview in sets)
             lines.append(f"Conjuntos: {len(sets)} · Filas visibles: {rows}")
+            limit = ((getattr(self, "_query_context", None) or {}).get("max_transitions")
+                     or 100)
+            seen = None
+            partial = getattr(self, "_partial_result", None) or {}
+            if isinstance(partial.get("transitions"), int):
+                seen = partial["transitions"]
+            elif isinstance(getattr(self, "_last_transitions", None), int):
+                seen = self._last_transitions
+            if seen is not None:
+                lines.append(f"Transiciones: {seen}/{limit}")
             stopped = getattr(self, "_results_stopped", "")
             if stopped:
                 lines.append(f"Nota: {stopped[:300]}")
@@ -4310,6 +4333,7 @@ class QuerySessionTab(QWidget):
                        "notice": self.results_notice.text(),
                        "previews": self._export_previews_payload(),
                        "plan": getattr(self.plan_widget, "_plan", None) or {},
+                       "messages_tab": self.results_text.toPlainText(),
                        "messages": self.messages_log.toPlainText().splitlines()[-500:],
                    }}
         self.log_message("📄 Exportando reporte HTML...")

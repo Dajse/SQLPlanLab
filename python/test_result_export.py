@@ -166,6 +166,21 @@ class HtmlTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
 
+    def test_includes_messages_tab_and_log_sections(self):
+        out = os.path.join(self.tmp.name, "r.html")
+        payload = bundle_payload(messages=["linea de log"],
+                                 messages_tab="Comando completado\nDetalle bloque 1")
+        export_html_report(out, payload, None)
+        content = Path(out).read_text(encoding="utf-8")
+        self.assertIn("<h2>Messages</h2>", content)
+        self.assertIn("Comando completado", content)
+        self.assertIn("<h2>Log</h2>", content)
+        self.assertIn("linea de log", content)
+        messages_pos = content.index("<h2>Messages</h2>")
+        log_pos = content.index("<h2>Log</h2>")
+        self.assertLess(messages_pos, log_pos)
+        self.assertLess(content.index("Comando completado"), log_pos)
+
     def test_escapes_injection_and_includes_sections(self):
         out = os.path.join(self.tmp.name, "r.html")
         payload = bundle_payload(

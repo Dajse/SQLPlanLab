@@ -473,6 +473,38 @@ class StageInfoTests(AppMessagesPanelTests):
         self.assertEqual(tab.messages_mode, "stage")
         self.assertEqual(tab.messages_stage, "execute")
 
+    def test_receive_stage_shows_live_transitions(self):
+        from datetime import datetime
+        tab = self.window.active_tab()
+        tab._query_started_wall = datetime.now()
+        tab._query_context = {"operation": "preview", "alias": "SRV1", "host": "h",
+                             "database": "db", "env": "DEV", "max_transitions": 500}
+        tab._partial_result = {"result_sets": [], "transitions": 12}
+        lines = tab.stage_detail_lines("receive")
+        self.assertTrue(any("Transiciones: 12/500" in line for line in lines))
+
+    def test_receive_stage_shows_final_transitions(self):
+        from datetime import datetime
+        tab = self.window.active_tab()
+        tab._query_started_wall = datetime.now()
+        tab._query_context = {"operation": "preview", "alias": "SRV1", "host": "h",
+                             "database": "db", "env": "DEV", "max_transitions": 500}
+        tab._partial_result = None
+        tab._last_transitions = 137
+        lines = tab.stage_detail_lines("receive")
+        self.assertTrue(any("Transiciones: 137/500" in line for line in lines))
+
+    def test_preview_log_includes_transitions(self):
+        tab = self.window.active_tab()
+        tab._last_duration = 1.5
+        tab._result_sets = [{"columns": ["a"], "rows": [["1"], ["2"]]}]
+        tab._query_context = {"operation": "preview", "max_transitions": 500}
+        text = tab.preview_result_log({"transitions": 42}, "success", 2)
+        self.assertIn("1 conjuntos, 2 filas visibles", text)
+        self.assertIn("Transiciones: 42/500", text)
+        plain = tab.preview_result_log({}, "success", 0)
+        self.assertNotIn("Transiciones", plain)
+
     def test_live_messages_resume_after_stage_detail(self):
         tab = self.window.active_tab()
         tab.log_message("antes del detalle")
