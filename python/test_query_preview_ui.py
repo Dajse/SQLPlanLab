@@ -731,7 +731,7 @@ class QueryUITests(unittest.TestCase):
         self.assertIn("test,value", QApplication.clipboard().text())
         with tempfile.TemporaryDirectory() as folder:
             filename = str(Path(folder) / "preview.csv")
-            with patch.object(app_module.QFileDialog, "getSaveFileName",
+            with patch.object(self.window.active_tab(), "export_save_path",
                               return_value=(filename, "CSV")):
                 self.window.export_results()
             self.wait_until(lambda: self.window.export_process is None)
@@ -869,7 +869,7 @@ class QueryUITests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             for extension in ("csv", "json"):
                 filename = str(Path(folder) / f"preview.{extension}")
-                with patch.object(app_module.QFileDialog, "getSaveFileName",
+                with patch.object(self.window.active_tab(), "export_save_path",
                                   return_value=(filename, extension)):
                     self.window.export_results()
                 self.wait_until(lambda: self.window.export_process is None)
@@ -930,7 +930,7 @@ class QueryUITests(unittest.TestCase):
         self.window._result_sets[0]["rows"][0][0] = "=1+1"
         with tempfile.TemporaryDirectory() as folder:
             filename = str(Path(folder) / "preview.xlsx")
-            with patch.object(app_module.QFileDialog, "getSaveFileName",
+            with patch.object(self.window.active_tab(), "export_save_path",
                               return_value=(filename, "XLSX (*.xlsx)")):
                 self.window.export_results("xlsx")
             self.window.clear_results()
@@ -1332,7 +1332,7 @@ class QueryUITests(unittest.TestCase):
         }]
         with tempfile.TemporaryDirectory() as folder:
             filename = str(Path(folder) / "preview.xlsx")
-            with patch.object(app_module.QFileDialog, "getSaveFileName",
+            with patch.object(self.window.active_tab(), "export_save_path",
                               return_value=(filename, "XLSX (*.xlsx)")):
                 started = time.monotonic()
                 self.window.export_results("xlsx")
